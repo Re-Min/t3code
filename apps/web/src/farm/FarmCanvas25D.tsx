@@ -101,6 +101,32 @@ function drawIsoDiamondOutline(
   ctx.stroke();
 }
 
+function drawTerrariaText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  fillStyle: string,
+  outlineStyle: string,
+  shadowStyle: string,
+): void {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Crisp stepped pixel drop shadow (Terraria-style bottom-right relief)
+  ctx.fillStyle = shadowStyle;
+  ctx.fillText(text, rx + 1, ry + 2);
+  ctx.fillText(text, rx, ry + 2);
+  // Crisp 1px 4-way ink outline
+  ctx.fillStyle = outlineStyle;
+  ctx.fillText(text, rx - 1, ry);
+  ctx.fillText(text, rx + 1, ry);
+  ctx.fillText(text, rx, ry - 1);
+  ctx.fillText(text, rx, ry + 1);
+  // Crisp foreground face
+  ctx.fillStyle = fillStyle;
+  ctx.fillText(text, rx, ry);
+}
+
 function drawManorSignboard(
   ctx: CanvasRenderingContext2D,
   sx: number,
@@ -108,57 +134,55 @@ function drawManorSignboard(
   text: string,
   options: {
     readonly count?: number;
-    readonly tone: "parchment" | "warning" | "error" | "info" | "success";
+    readonly tone: "timber" | "warning" | "error" | "info" | "success";
     readonly active?: boolean;
     readonly pointer?: boolean;
     readonly compact?: boolean;
   },
 ): void {
   const fontSize = options.compact ? 10 : 11;
-  const height = options.compact ? 18 : 22;
-  const padX = options.compact ? 6 : 8;
-  ctx.font = `${options.active || options.compact ? "600" : "500"} ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  const height = options.compact ? 19 : 23;
+  const padX = options.compact ? 6 : 9;
+  ctx.font = `600 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
 
   const labelWidth = Math.ceil(ctx.measureText(text).width);
   const countText = options.count !== undefined && options.count > 0 ? String(options.count) : null;
   const countWidth = countText ? Math.ceil(ctx.measureText(countText).width) + 10 : 0;
-  const gap = countText ? 5 : 0;
+  const gap = countText ? 6 : 0;
   const boxW = padX * 2 + labelWidth + gap + countWidth;
   const x = Math.round(sx - boxW / 2);
   const y = Math.round(sy - height / 2);
 
-  let fill = options.active ? "#fbf7eb" : "#efeae0";
-  let fg = "#241d22";
-  let bevel = "#c6bfa9";
-  let highlight = "rgba(255, 253, 246, 0.85)";
-  const outline = options.active ? "#7a5c30" : "#241d22";
+  // Weathered manor timber-slate plaque so Terraria outlined cream text pops organically
+  let fill = options.active ? "#4a3f38" : "#38322e";
+  const fg = "#faf5e6";
+  let bevel = "#241d22";
+  let highlight = options.active ? "rgba(232, 206, 152, 0.42)" : "rgba(218, 206, 182, 0.22)";
+  const outline = options.active ? "#c8a35c" : "#1c161b";
+  const rivet = options.active ? "#e2c27a" : "#9c8b74";
 
   if (options.tone === "warning") {
-    fill = "#c9792c";
-    fg = "#fffaf0";
-    bevel = "#8f4e18";
-    highlight = "rgba(255, 232, 198, 0.45)";
+    fill = "#b56a24";
+    bevel = "#7a4212";
+    highlight = "rgba(255, 228, 184, 0.35)";
   } else if (options.tone === "error") {
-    fill = "#b2433a";
-    fg = "#fff8f6";
-    bevel = "#7c2822";
-    highlight = "rgba(255, 212, 206, 0.4)";
+    fill = "#9e3b33";
+    bevel = "#6b221d";
+    highlight = "rgba(255, 208, 200, 0.32)";
   } else if (options.tone === "info") {
-    fill = "#336b7c";
-    fg = "#eef9fb";
-    bevel = "#214956";
-    highlight = "rgba(202, 242, 250, 0.35)";
+    fill = "#2d6172";
+    bevel = "#1c404c";
+    highlight = "rgba(194, 238, 248, 0.32)";
   } else if (options.tone === "success") {
-    fill = "#497546";
-    fg = "#f2faf0";
-    bevel = "#2f502d";
-    highlight = "rgba(216, 245, 210, 0.35)";
+    fill = "#426c40";
+    bevel = "#2a4729";
+    highlight = "rgba(208, 242, 202, 0.32)";
   }
 
   ctx.save();
-  ctx.fillStyle = "rgba(36, 29, 34, 0.28)";
+  ctx.fillStyle = "rgba(24, 19, 22, 0.36)";
   ctx.beginPath();
   ctx.roundRect(x, y + 2, boxW, height, 4);
   ctx.fill();
@@ -173,8 +197,8 @@ function drawManorSignboard(
   ctx.fillStyle = highlight;
   ctx.fillRect(x + 2, y + 1, boxW - 4, 1);
 
-  if (!options.compact && options.tone === "parchment") {
-    ctx.fillStyle = "rgba(116, 108, 92, 0.55)";
+  if (!options.compact && options.tone === "timber") {
+    ctx.fillStyle = rivet;
     ctx.fillRect(x + 3, y + 3, 1.5, 1.5);
     ctx.fillRect(x + boxW - 4.5, y + 3, 1.5, 1.5);
     ctx.fillRect(x + 3, y + height - 4.5, 1.5, 1.5);
@@ -207,20 +231,29 @@ function drawManorSignboard(
   }
 
   const textX = x + padX;
-  ctx.fillStyle = fg;
-  ctx.fillText(text, textX, Math.round(sy));
+  drawTerrariaText(ctx, text, textX, sy, fg, "#1a1419", "rgba(16, 12, 15, 0.85)");
 
   if (countText) {
     const pillX = textX + labelWidth + gap;
     const pillY = Math.round(sy - 7);
-    ctx.fillStyle = options.tone === "parchment" ? "#3b5873" : "rgba(36, 29, 34, 0.28)";
+    ctx.fillStyle = options.tone === "timber" ? "#3b5873" : "rgba(24, 19, 22, 0.35)";
     ctx.beginPath();
     ctx.roundRect(pillX, pillY, countWidth, 14, 3);
     ctx.fill();
-    ctx.fillStyle = "#f8f5ec";
+    ctx.strokeStyle = "#1c161b";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pillX + 0.5, pillY + 0.5, countWidth - 1, 13);
     ctx.textAlign = "center";
     ctx.font = `600 10px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillText(countText, pillX + countWidth / 2, Math.round(sy + 0.5));
+    drawTerrariaText(
+      ctx,
+      countText,
+      pillX + countWidth / 2,
+      sy + 0.5,
+      "#fbf7ec",
+      "#1a1419",
+      "rgba(16, 12, 15, 0.85)",
+    );
   }
 
   ctx.restore();
@@ -859,7 +892,7 @@ export function FarmCanvas25D({
             ? "error"
             : building.statusTone === "warning"
               ? "warning"
-              : "parchment";
+              : "timber";
         drawManorSignboard(
           ctx,
           pos.sx,
@@ -917,7 +950,7 @@ export function FarmCanvas25D({
             });
           } else if (plot.kind === "project" && plot.threadCount > 1) {
             drawManorSignboard(ctx, topPos.sx, topPos.sy - 2, `${plot.threadCount}`, {
-              tone: "parchment",
+              tone: "timber",
               compact: true,
             });
           }
@@ -933,7 +966,7 @@ export function FarmCanvas25D({
             captionPos.sy - (plot.attentionCode ? 22 : 3),
             caption,
             {
-              tone: "parchment",
+              tone: "timber",
               active: isSelected || isHovered,
               pointer: true,
             },

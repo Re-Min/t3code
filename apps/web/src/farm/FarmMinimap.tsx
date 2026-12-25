@@ -101,12 +101,14 @@ export function FarmMinimap({
     }
 
     // Tiny cartographer compass N badge in top-right corner
-    ctx.fillStyle = "rgba(36, 29, 34, 0.72)";
+    ctx.fillStyle = "rgba(36, 29, 34, 0.78)";
     ctx.fillRect(MINIMAP_W - 15, 3, 12, 12);
-    ctx.fillStyle = "#f2ede0";
     ctx.font = "bold 8px ui-monospace, SFMono-Regular, Menlo, monospace";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
+    ctx.fillStyle = "#141014";
+    ctx.fillText("N", MINIMAP_W - 8, 10.5);
+    ctx.fillStyle = "#f8f4e6";
     ctx.fillText("N", MINIMAP_W - 9, 9.5);
   }, [plots, buildings, selectedPlotKey, camera]);
 

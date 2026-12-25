@@ -3043,6 +3043,11 @@ html[data-farm-manor="true"] [data-app-sidebar] {
   --sidebar-row-active: #f4f0e4;
   --sidebar-row-selected: #f4f0e4;
   --sidebar-stage-fade: #e9e4d6;
+  --farm-text-shadow: 0 1px 0 rgb(255 253 245 / 92%), 1px 2px 0 rgb(96 86 72 / 36%);
+  --farm-text-shadow-muted: 0 1px 0 rgb(255 253 245 / 78%);
+  --farm-text-shadow-outlined:
+    -1px 0 0 #1c161b, 1px 0 0 #1c161b, 0 -1px 0 #1c161b, 0 1px 0 #1c161b,
+    1px 2px 0 rgb(22 16 20 / 82%);
 }
 
 html[data-farm-manor="true"].dark,
@@ -3083,6 +3088,38 @@ html[data-farm-manor="true"].dark [data-app-sidebar] {
   --sidebar-row-active: #333f35;
   --sidebar-row-selected: #333f35;
   --sidebar-stage-fade: #1f2620;
+  --farm-text-shadow:
+    -1px 0 0 #141013, 1px 0 0 #141013, 0 -1px 0 #141013, 0 1px 0 #141013,
+    1px 2px 0 rgb(12 9 12 / 88%);
+  --farm-text-shadow-muted: 0 1px 0 #141013, 1px 2px 0 rgb(12 9 12 / 72%);
+  --farm-text-shadow-outlined:
+    -1px 0 0 #141013, 1px 0 0 #141013, 0 -1px 0 #141013, 0 1px 0 #141013,
+    1px 2px 0 rgb(12 9 12 / 90%);
+}
+
+/* Terraria-inspired crisp stepped text relief & ink outlines across Manor UI surfaces */
+html[data-farm-manor="true"] [data-app-sidebar],
+html[data-farm-manor="true"] .farm-plaque,
+html[data-farm-manor="true"] .farm-ledger {
+  text-shadow: var(--farm-text-shadow);
+}
+
+html[data-farm-manor="true"] [data-app-sidebar] .text-muted-foreground,
+html[data-farm-manor="true"] .farm-plaque .text-muted-foreground,
+html[data-farm-manor="true"] .farm-ledger .text-muted-foreground {
+  text-shadow: var(--farm-text-shadow-muted);
+}
+
+html[data-farm-manor="true"] .farm-plaque [data-slot="button"][class*="bg-primary"],
+html[data-farm-manor="true"] .farm-ledger [data-slot="button"][class*="bg-primary"],
+html[data-farm-manor="true"] .farm-plaque [data-slot="badge"],
+html[data-farm-manor="true"] .farm-ledger [data-slot="badge"] {
+  text-shadow: var(--farm-text-shadow-outlined);
+}
+
+html[data-farm-manor="true"]:not(.dark) .farm-plaque [data-slot="badge"],
+html[data-farm-manor="true"]:not(.dark) .farm-ledger [data-slot="badge"] {
+  text-shadow: var(--farm-text-shadow);
 }
 
 @utility farm-plaque {
