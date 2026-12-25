@@ -70,6 +70,7 @@ interface FarmCanvas25DProps {
   readonly buildingLabels: Readonly<Record<FarmBuildingId, string>>;
   readonly emptyPlotLabel: string;
   readonly broadcastMode: boolean;
+  readonly paused?: boolean;
   readonly nowIso: string;
   readonly cameraHandleRef: React.MutableRefObject<FarmCameraHandle | null>;
   readonly onSelectPlot: (
@@ -652,6 +653,7 @@ export function FarmCanvas25D({
   buildingLabels,
   emptyPlotLabel,
   broadcastMode,
+  paused = false,
   nowIso,
   cameraHandleRef,
   onSelectPlot,
@@ -664,6 +666,7 @@ export function FarmCanvas25D({
   const gt = useGT();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scheduleFrameRef = useRef<(() => void) | null>(null);
 
   const beaconLabels: FarmBeaconLabels = {
     action: gt`Act`,
@@ -697,6 +700,7 @@ export function FarmCanvas25D({
     beaconLabels,
     emptyPlotLabel,
     broadcastMode,
+    paused,
     nowIso,
     onSelectPlot,
     onActivatePlot,
@@ -725,6 +729,7 @@ export function FarmCanvas25D({
       beaconLabels,
       emptyPlotLabel,
       broadcastMode,
+      paused,
       nowIso,
       onSelectPlot,
       onActivatePlot,
@@ -733,6 +738,7 @@ export function FarmCanvas25D({
       onHoverBuilding,
       onCameraChange,
     };
+    scheduleFrameRef.current?.();
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- manages 2D canvas RAF loop, pointer/wheel/contextmenu listeners, and ResizeObserver
@@ -751,34 +757,49 @@ export function FarmCanvas25D({
       helpers: {},
     };
 
-    loadImage(FARM_ASSET_URLS.master, (img) => {
+    let lastCameraReport = 0;
+    let rafId = 0;
+    let renderFrameRef: ((nowMs: number) => void) | null = null;
+    const scheduleFrame = () => {
+      if (rafId !== 0 || !renderFrameRef) return;
+      rafId = window.requestAnimationFrame(renderFrameRef);
+    };
+
+    const loadImageAndRefresh = (src: string, onLoad: (image: HTMLImageElement) => void) => {
+      loadImage(src, (img) => {
+        onLoad(img);
+        scheduleFrame();
+      });
+    };
+
+    loadImageAndRefresh(FARM_ASSET_URLS.master, (img) => {
       assets.master = img;
     });
     for (const [key, url] of Object.entries(FARM_ASSET_URLS.beds) as Array<
       [FarmBedSpriteKey, string]
     >) {
-      loadImage(url, (img) => {
+      loadImageAndRefresh(url, (img) => {
         assets.beds[key] = img;
       });
     }
     for (const [key, url] of Object.entries(FARM_ASSET_URLS.crops) as Array<
       [FarmCropSpriteKey, string]
     >) {
-      loadImage(url, (img) => {
+      loadImageAndRefresh(url, (img) => {
         assets.crops[key] = img;
       });
     }
     for (const [key, url] of Object.entries(FARM_ASSET_URLS.trees) as Array<
       [FarmTreeSpecies, string]
     >) {
-      loadImage(url, (img) => {
+      loadImageAndRefresh(url, (img) => {
         assets.trees[key] = img;
       });
     }
     for (const [key, url] of Object.entries(FARM_ASSET_URLS.helpers) as Array<
       [FarmHelperSpriteKey, string]
     >) {
-      loadImage(url, (img) => {
+      loadImageAndRefresh(url, (img) => {
         assets.helpers[key] = img;
       });
     }
@@ -876,6 +897,7 @@ export function FarmCanvas25D({
     const stopResize = observeResize(container, ([entry]) => {
       if (!entry) return;
       syncSize(entry.contentRect.width, entry.contentRect.height);
+      scheduleFrame();
     });
 
     const screenToLogical = (clientX: number, clientY: number) => {
@@ -1021,10 +1043,8 @@ export function FarmCanvas25D({
     canvas.addEventListener("contextmenu", handleContextMenu);
     canvas.addEventListener("wheel", handleWheel, { passive: false });
 
-    let lastCameraReport = 0;
-    let rafId = 0;
-
     const renderFrame = (nowMs: number) => {
+      rafId = 0;
       const timeSec = nowMs * 0.001;
       const current = propsRef.current;
 
@@ -1427,13 +1447,19 @@ export function FarmCanvas25D({
       }
 
       ctx.restore();
-      rafId = window.requestAnimationFrame(renderFrame);
+      if (!current.paused) {
+        scheduleFrame();
+      }
     };
 
-    rafId = window.requestAnimationFrame(renderFrame);
+    renderFrameRef = renderFrame;
+    scheduleFrameRef.current = scheduleFrame;
+    scheduleFrame();
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      renderFrameRef = null;
+      scheduleFrameRef.current = null;
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
       stopResize();
       canvas.removeEventListener("pointerdown", handlePointerDown);
       canvas.removeEventListener("pointermove", handlePointerMove);

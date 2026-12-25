@@ -15,7 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, SproutIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -71,6 +71,7 @@ interface ChatHeaderProps {
   onNewThreadInProject?: (() => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
+  onOpenManor?: (() => void) | undefined;
 }
 
 function resolveRenameCommit(input: {
@@ -97,6 +98,7 @@ export const ChatHeader = memo(function ChatHeader({
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
+  onOpenManor,
 }: ChatHeaderProps) {
   const gt = useGT();
   const m = useMessages();
@@ -303,6 +305,22 @@ export const ChatHeader = memo(function ChatHeader({
       )}
       onContextMenu={handleHeaderContextMenu}
     >
+      {onOpenManor ? (
+        <SharedTooltipTrigger
+          render={
+            <button
+              type="button"
+              aria-label={gt`Return to Manor`}
+              onClick={onOpenManor}
+              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            />
+          }
+          label={gt`Return to Manor`}
+          side="bottom"
+        >
+          <SproutIcon className="size-3.5" />
+        </SharedTooltipTrigger>
+      ) : null}
       <WorkspaceBreadcrumb
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"

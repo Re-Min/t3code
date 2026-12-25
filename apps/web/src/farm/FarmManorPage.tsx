@@ -47,6 +47,7 @@ import { useBroadcastModeEnabled } from "~/hooks/useBroadcastMode";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { setTheme } from "~/hooks/useTheme";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { useDelegatedUnderParent, useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useEnvironments, usePullRequestsSupported } from "~/state/environments";
@@ -133,7 +134,7 @@ function FarmContextMenuBridge({
   return null;
 }
 
-export function FarmManorPage() {
+export function FarmManorPage({ background = false }: { readonly background?: boolean } = {}) {
   const gt = useGT();
   const navigate = useNavigate();
   const projects = useProjects();
@@ -320,16 +321,22 @@ export function FarmManorPage() {
 
   const handleJumpToNextAttentionStable = useStableCallback(handleJumpToNextAttention);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies Manor palette tokens to document root while /farm route is mounted
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- harmonizes default sessions onto the native Manor theme and applies Manor plaque typography while /farm is active
   useEffect(() => {
     document.documentElement.dataset.farmManor = "true";
+    try {
+      if (!background && window.localStorage.getItem("t3code:theme") === null) {
+        setTheme("manor");
+      }
+    } catch {}
     return () => {
       delete document.documentElement.dataset.farmManor;
     };
-  }, []);
+  }, [background]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Escape, F (fit), and N (next attention) keyboard shortcuts while manor page is mounted
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Escape, F (fit), and N (next attention) keyboard shortcuts while manor page is foreground
   useEffect(() => {
+    if (background) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (
@@ -360,6 +367,7 @@ export function FarmManorPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     activeBuildingId,
+    background,
     clearThreadSelection,
     handleJumpToNextAttentionStable,
     selectedPlotKey,
@@ -451,11 +459,13 @@ export function FarmManorPage() {
   };
 
   return (
-    <SidebarInset className="relative h-dvh overflow-hidden">
-      <FarmContextMenuBridge
-        request={contextMenuRequest}
-        onHandled={() => setContextMenuRequest(null)}
-      />
+    <SidebarInset className="relative h-dvh overflow-hidden" inert={background || undefined}>
+      {!background ? (
+        <FarmContextMenuBridge
+          request={contextMenuRequest}
+          onHandled={() => setContextMenuRequest(null)}
+        />
+      ) : null}
 
       <FarmCanvas25D
         plots={projection.plots}
@@ -467,15 +477,15 @@ export function FarmManorPage() {
         }
         lighthouseTone={buildingTelemetry.signals.pier.lighthouseTone}
         chimneyTone={buildingTelemetry.signals.toolShed.chimneyTone}
-        selectedPlotKey={selectedPlot?.key ?? null}
-        activeBuildingId={activeBuildingId}
-        multiSelectedKeys={selectedThreadKeys}
+        selectedPlotKey={background ? null : (selectedPlot?.key ?? null)}
+        activeBuildingId={background ? null : activeBuildingId}
+        {...(background ? {} : { multiSelectedKeys: selectedThreadKeys, transitions })}
         selectedPreparingStages={selectedPreparingStages}
-        hoveredBuildingId={hoveredBuildingId}
+        hoveredBuildingId={background ? null : hoveredBuildingId}
         buildingLabels={buildingLabels}
         emptyPlotLabel={gt`New task`}
         broadcastMode={broadcastMode}
-        transitions={transitions}
+        paused={background}
         nowIso={nowIso}
         cameraHandleRef={cameraHandleRef}
         onSelectPlot={handleSelectPlot}
@@ -664,14 +674,18 @@ export function FarmManorPage() {
       </header>
 
       {/* Bottom-center multi-select batch toolbar & 5-second undo plaque */}
-      <FarmBatchActionBar
-        selectedThreads={selectedBatchThreads}
-        nowIso={nowIso}
-        hasUndoNotice={hasUndoNotice}
-        hasInspector={selectedPlot !== null || activeBuildingId !== null}
-        onClear={clearThreadSelection}
-      />
-      <FarmUndoBar />
+      {!background ? (
+        <>
+          <FarmBatchActionBar
+            selectedThreads={selectedBatchThreads}
+            nowIso={nowIso}
+            hasUndoNotice={hasUndoNotice}
+            hasInspector={selectedPlot !== null || activeBuildingId !== null}
+            onClear={clearThreadSelection}
+          />
+          <FarmUndoBar />
+        </>
+      ) : null}
 
       {/* Bottom-left stone-framed minimap and compact camera strip (buildings live in-world) */}
       <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
@@ -746,7 +760,7 @@ export function FarmManorPage() {
       </div>
 
       {/* Bottom-right Plan A Manor Building Popover or Botanical Field Ledger Plot Inspector */}
-      {activeBuildingId !== null ? (
+      {!background && activeBuildingId !== null ? (
         <aside
           data-farm-building-popover={activeBuildingId}
           className="farm-ledger absolute right-3 bottom-3 z-20 flex w-88 max-w-sm flex-col gap-2.5 rounded-lg p-3.5"
@@ -775,7 +789,7 @@ export function FarmManorPage() {
             onSetEnvironmentFilter={setEnvironmentFilter}
           />
         </aside>
-      ) : selectedPlot ? (
+      ) : !background && selectedPlot ? (
         <aside className="farm-ledger absolute right-3 bottom-3 z-20 flex w-84 max-w-sm flex-col gap-2.5 rounded-lg p-3.5">
           <FarmPlotInspector
             plot={selectedPlot}

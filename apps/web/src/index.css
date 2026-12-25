@@ -963,6 +963,26 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     }
   }
 
+  html[data-theme-id="manor"] {
+    --stage-art-top: #7b813e;
+    --stage-art-mid: #4e6946;
+    --stage-art-bottom: #334532;
+    --stage-art-highlight: #f4f0e6;
+    --stage-art-secondary: #8ea162;
+    --stage-art-tertiary: #4e6e8c;
+    --stage-art-line: #e9e4d6;
+
+    @variant dark {
+      --stage-art-top: #4b5d3f;
+      --stage-art-mid: #324034;
+      --stage-art-bottom: #1d241e;
+      --stage-art-highlight: #ece6d7;
+      --stage-art-secondary: #6c8356;
+      --stage-art-tertiary: #5a7f9e;
+      --stage-art-line: #434f44;
+    }
+  }
+
   html[data-theme-id="grove"] {
     --stage-art-top: oklch(0.751465 0.112731 157.313);
     --stage-art-mid: oklch(0.567105 0.11099 158.859);
@@ -3001,12 +3021,29 @@ code {
   outline: none;
 }
 
-/* Harmonize T3 chrome (sidebar, buttons, badges, cards) with the nb3 Morning Cascade manor
-   palette while the /farm route is active; unmounting /farm restores standard T3 tokens. */
-html[data-farm-manor="true"],
-html[data-farm-manor="true"] [data-app-sidebar] {
+/* Apply Manor plaque typography tokens on /farm; fallback palette only when no theme is active. */
+html[data-farm-manor="true"] {
   --radius: 0.375rem;
   --control-radius: 0.3125rem;
+  --farm-text-shadow: none;
+  --farm-text-shadow-muted: none;
+  --farm-text-shadow-outlined:
+    -1px 0 0 #1c161b, 1px 0 0 #1c161b, 0 -1px 0 #1c161b, 0 1px 0 #1c161b,
+    1px 2px 0 rgb(22 16 20 / 82%);
+}
+
+html[data-farm-manor="true"].dark {
+  --farm-text-shadow:
+    -1px 0 0 #141013, 1px 0 0 #141013, 0 -1px 0 #141013, 0 1px 0 #141013,
+    1px 2px 0 rgb(12 9 12 / 88%);
+  --farm-text-shadow-muted: 0 1px 0 #141013, 1px 2px 0 rgb(12 9 12 / 72%);
+  --farm-text-shadow-outlined:
+    -1px 0 0 #141013, 1px 0 0 #141013, 0 -1px 0 #141013, 0 1px 0 #141013,
+    1px 2px 0 rgb(12 9 12 / 90%);
+}
+
+html[data-farm-manor="true"]:not([data-theme-id]),
+html[data-farm-manor="true"]:not([data-theme-id]) [data-app-sidebar] {
   --background: #efeae0;
   --card: #f4f0e6;
   --popover: #f4f0e6;
@@ -3043,15 +3080,10 @@ html[data-farm-manor="true"] [data-app-sidebar] {
   --sidebar-row-active: #f4f0e4;
   --sidebar-row-selected: #f4f0e4;
   --sidebar-stage-fade: #e9e4d6;
-  --farm-text-shadow: none;
-  --farm-text-shadow-muted: none;
-  --farm-text-shadow-outlined:
-    -1px 0 0 #1c161b, 1px 0 0 #1c161b, 0 -1px 0 #1c161b, 0 1px 0 #1c161b,
-    1px 2px 0 rgb(22 16 20 / 82%);
 }
 
-html[data-farm-manor="true"].dark,
-html[data-farm-manor="true"].dark [data-app-sidebar] {
+html[data-farm-manor="true"]:not([data-theme-id]).dark,
+html[data-farm-manor="true"]:not([data-theme-id]).dark [data-app-sidebar] {
   --background: #232a24;
   --card: #272f28;
   --popover: #272f28;
@@ -3088,13 +3120,6 @@ html[data-farm-manor="true"].dark [data-app-sidebar] {
   --sidebar-row-active: #333f35;
   --sidebar-row-selected: #333f35;
   --sidebar-stage-fade: #1f2620;
-  --farm-text-shadow:
-    -1px 0 0 #141013, 1px 0 0 #141013, 0 -1px 0 #141013, 0 1px 0 #141013,
-    1px 2px 0 rgb(12 9 12 / 88%);
-  --farm-text-shadow-muted: 0 1px 0 #141013, 1px 2px 0 rgb(12 9 12 / 72%);
-  --farm-text-shadow-outlined:
-    -1px 0 0 #141013, 1px 0 0 #141013, 0 -1px 0 #141013, 0 1px 0 #141013,
-    1px 2px 0 rgb(12 9 12 / 90%);
 }
 
 /* Terraria-inspired crisp stepped text relief & ink outlines across Manor UI surfaces */

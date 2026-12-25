@@ -4232,6 +4232,7 @@ export default function ChatView(props: ChatViewProps) {
               activeProject={activeProject ?? null}
               originTitle={originLink?.title ?? null}
               originDescription={originLink?.description ?? null}
+              onOpenManor={() => void navigate({ to: "/farm" })}
               onOpenOrigin={openOriginStable}
               rightPanelOpen={inlineRightPanelOwnsTitleBar}
               // A pop-out is pinned to its thread, so its project is a label there.

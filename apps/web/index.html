@@ -52,6 +52,20 @@
         // Keep this small boot-time copy in sync with the built-in palettes so
         // the selected theme is visible before the app has mounted.
         const BUILT_IN_THEME_PALETTES = {
+          manor: {
+            light: {
+              background: "#efeae0",
+              foreground: "#241d22",
+              accent: "#3b5873",
+              chrome: "#e9e4d6",
+            },
+            dark: {
+              background: "#212822",
+              foreground: "#ece6d7",
+              accent: "#5a7f9e",
+              chrome: "#1d241e",
+            },
+          },
           "t3-chat": {
             light: {
               background: "oklch(0.982446 0.010114 325.653)",
@@ -133,6 +147,7 @@
           "system",
           "light",
           "dark",
+          "manor",
           "t3-chat",
           "grove",
           "ocean",
