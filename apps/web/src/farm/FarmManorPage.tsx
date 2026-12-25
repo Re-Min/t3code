@@ -8,7 +8,6 @@ import {
   ArchiveIcon,
   ArrowLeftIcon,
   CheckIcon,
-  CompassIcon,
   FolderPlusIcon,
   GitBranchIcon,
   MapIcon,
@@ -20,9 +19,7 @@ import {
   PlusIcon,
   RotateCcwIcon,
   SearchIcon,
-  SettingsIcon,
   SproutIcon,
-  WorkflowIcon,
   XIcon,
   ZoomInIcon,
 } from "lucide-react";
@@ -127,6 +124,14 @@ export function FarmManorPage() {
     "post-office": gt`Pull Requests`,
     "tool-shed": gt`Settings`,
   };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies Manor palette tokens to document root while /farm route is mounted
+  useEffect(() => {
+    document.documentElement.dataset.farmManor = "true";
+    return () => {
+      delete document.documentElement.dataset.farmManor;
+    };
+  }, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Escape and F window keyboard shortcuts while manor page is mounted
   useEffect(() => {
@@ -260,16 +265,16 @@ export function FarmManorPage() {
         onCameraChange={setCameraSnapshot}
       />
 
-      {/* Top floating T3 glass HUD */}
+      {/* Top sculpted stone-and-parchment Manor HUD plaques */}
       <header className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2">
-        <div className="pointer-events-auto surface-glass flex flex-wrap items-center gap-1.5 rounded-full border border-border/60 px-2 py-1 shadow-sm">
+        <div className="pointer-events-auto farm-plaque flex flex-wrap items-center gap-1 rounded-md px-1.5 py-1">
           <div className="md:hidden">
             <SidebarTrigger variant="ghost" aria-label={gt`Toggle main sidebar`} />
           </div>
 
           {projection.zoomedProject ? (
             <Button
-              size="xs-pill"
+              size="xs"
               variant="ghost"
               onClick={() => {
                 setZoomedProjectKey(null);
@@ -281,7 +286,7 @@ export function FarmManorPage() {
               <span>{projection.zoomedProject.title}</span>
             </Button>
           ) : (
-            <div className="flex items-center gap-1.5 px-2 text-xs font-medium text-foreground">
+            <div className="flex items-center gap-1.5 px-2 text-xs font-semibold tracking-tight text-foreground">
               <SproutIcon className="size-3.5 text-success" />
               <span>
                 <T>Manor</T>
@@ -290,11 +295,11 @@ export function FarmManorPage() {
           )}
 
           {!projection.zoomedProject ? (
-            <div className="flex items-center gap-0.5 border-l border-border/50 pl-1.5">
+            <div className="flex items-center gap-0.5 border-l border-border/70 pl-1.5">
               {(["auto", "projects", "threads"] as const).map((mode) => (
                 <Button
                   key={mode}
-                  size="xs-pill"
+                  size="xs"
                   variant={granularity === mode ? "secondary" : "ghost"}
                   onClick={() => {
                     setGranularity(mode);
@@ -314,9 +319,9 @@ export function FarmManorPage() {
           ) : null}
 
           {environments.length > 1 ? (
-            <div className="flex items-center gap-0.5 border-l border-border/50 pl-1.5">
+            <div className="flex items-center gap-0.5 border-l border-border/70 pl-1.5">
               <Button
-                size="xs-pill"
+                size="xs"
                 variant={environmentFilter === "all" ? "secondary" : "ghost"}
                 onClick={() => setEnvironmentFilter("all")}
               >
@@ -325,7 +330,7 @@ export function FarmManorPage() {
               {environments.map((env) => (
                 <Button
                   key={env.environmentId}
-                  size="xs-pill"
+                  size="xs"
                   variant={environmentFilter === env.environmentId ? "secondary" : "ghost"}
                   onClick={() => setEnvironmentFilter(env.environmentId)}
                 >
@@ -340,9 +345,9 @@ export function FarmManorPage() {
           ) : null}
         </div>
 
-        <div className="pointer-events-auto surface-glass flex flex-wrap items-center gap-1.5 rounded-full border border-border/60 px-2 py-1 shadow-sm">
+        <div className="pointer-events-auto farm-plaque flex flex-wrap items-center gap-1 rounded-md px-1.5 py-1">
           {projection.telemetry.attentionCount + projection.telemetry.wiltedCount > 0 ? (
-            <Button size="xs-pill" variant="warning-outline" onClick={handleJumpToAttention}>
+            <Button size="xs" variant="warning-outline" onClick={handleJumpToAttention}>
               <AlertCircleIcon />
               <span>
                 {projection.telemetry.attentionCount + projection.telemetry.wiltedCount}{" "}
@@ -366,7 +371,7 @@ export function FarmManorPage() {
           <SharedTooltipTrigger
             render={
               <Button
-                size="xs-pill"
+                size="xs"
                 variant={showSettled ? "secondary" : "ghost"}
                 onClick={() => setShowSettled((prev) => !prev)}
               >
@@ -381,7 +386,7 @@ export function FarmManorPage() {
           <SharedTooltipTrigger
             render={
               <Button
-                size="icon-xs-pill"
+                size="icon-xs"
                 variant="ghost"
                 aria-label={gt`Search threads and commands`}
                 onClick={() => openCommandPalette()}
@@ -396,7 +401,7 @@ export function FarmManorPage() {
           <SharedTooltipTrigger
             render={
               <Button
-                size="icon-xs-pill"
+                size="icon-xs"
                 variant="ghost"
                 aria-label={gt`Add project`}
                 onClick={() => openCommandPalette({ open: "add-project" })}
@@ -408,7 +413,7 @@ export function FarmManorPage() {
             side="bottom"
           />
 
-          <Button size="xs-pill" variant="default" onClick={handlePlantNew}>
+          <Button size="xs" variant="default" onClick={handlePlantNew}>
             <PlusIcon />
             <span>
               <T>New thread</T>
@@ -417,7 +422,7 @@ export function FarmManorPage() {
         </div>
       </header>
 
-      {/* Bottom-left camera, building portals, and adaptive minimap */}
+      {/* Bottom-left stone-framed minimap and compact camera strip (buildings live in-world) */}
       <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
         {showMinimap ? (
           <div className="pointer-events-auto">
@@ -431,100 +436,67 @@ export function FarmManorPage() {
           </div>
         ) : null}
 
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-          <div className="surface-glass flex items-center gap-0.5 rounded-full border border-border/60 p-1 shadow-sm">
+        <div className="pointer-events-auto farm-plaque flex items-center gap-0.5 rounded-md p-1">
+          <SharedTooltipTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Fit entire manor`}
+                onClick={() => cameraHandleRef.current?.fitAll()}
+              >
+                <Maximize2Icon />
+              </Button>
+            }
+            label={gt`Fit view (F)`}
+          />
+          <SharedTooltipTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Zoom in`}
+                onClick={() => cameraHandleRef.current?.zoomBy(1.25)}
+              >
+                <ZoomInIcon />
+              </Button>
+            }
+            label={gt`Zoom in`}
+          />
+          <SharedTooltipTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Zoom out`}
+                onClick={() => cameraHandleRef.current?.zoomBy(0.8)}
+              >
+                <MinusIcon />
+              </Button>
+            }
+            label={gt`Zoom out`}
+          />
+          {occupiedPlotCount >= 4 ? (
             <SharedTooltipTrigger
               render={
                 <Button
-                  size="icon-xs-pill"
-                  variant="ghost"
-                  aria-label={gt`Fit entire manor`}
-                  onClick={() => cameraHandleRef.current?.fitAll()}
+                  size="icon-xs"
+                  variant={showMinimap ? "secondary" : "ghost"}
+                  aria-label={gt`Toggle minimap`}
+                  onClick={() => setMinimapPreference(!showMinimap)}
                 >
-                  <Maximize2Icon />
+                  <MapIcon />
                 </Button>
               }
-              label={gt`Fit view (F)`}
+              label={showMinimap ? gt`Hide minimap` : gt`Show minimap`}
             />
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  size="icon-xs-pill"
-                  variant="ghost"
-                  aria-label={gt`Zoom in`}
-                  onClick={() => cameraHandleRef.current?.zoomBy(1.25)}
-                >
-                  <ZoomInIcon />
-                </Button>
-              }
-              label={gt`Zoom in`}
-            />
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  size="icon-xs-pill"
-                  variant="ghost"
-                  aria-label={gt`Zoom out`}
-                  onClick={() => cameraHandleRef.current?.zoomBy(0.8)}
-                >
-                  <MinusIcon />
-                </Button>
-              }
-              label={gt`Zoom out`}
-            />
-            {occupiedPlotCount >= 4 ? (
-              <SharedTooltipTrigger
-                render={
-                  <Button
-                    size="icon-xs-pill"
-                    variant={showMinimap ? "secondary" : "ghost"}
-                    aria-label={gt`Toggle minimap`}
-                    onClick={() => setMinimapPreference(!showMinimap)}
-                  >
-                    <MapIcon />
-                  </Button>
-                }
-                label={showMinimap ? gt`Hide minimap` : gt`Show minimap`}
-              />
-            ) : null}
-          </div>
-
-          <div className="surface-glass hidden items-center gap-0.5 rounded-full border border-border/60 p-1 shadow-sm sm:flex">
-            {projection.buildings.map((building) => {
-              const Icon =
-                building.id === "post-office"
-                  ? PullRequestGlyph.pullRequest
-                  : building.id === "watermill"
-                    ? WorkflowIcon
-                    : building.id === "pier"
-                      ? CompassIcon
-                      : SettingsIcon;
-              return (
-                <Button
-                  key={building.id}
-                  size="xs-pill"
-                  variant={hoveredBuildingId === building.id ? "secondary" : "ghost"}
-                  onMouseEnter={() => setHoveredBuildingId(building.id)}
-                  onMouseLeave={() => setHoveredBuildingId(null)}
-                  onClick={() => handleSelectBuilding(building.id)}
-                >
-                  <Icon />
-                  <span>{buildingLabels[building.id]}</span>
-                  {building.count > 0 ? (
-                    <Badge size="sm" variant="secondary">
-                      {building.count}
-                    </Badge>
-                  ) : null}
-                </Button>
-              );
-            })}
-          </div>
+          ) : null}
         </div>
       </div>
 
-      {/* Bottom-right T3-native Plot Inspector Card */}
+      {/* Bottom-right Botanical Field Ledger Plot Inspector Card */}
       {selectedPlot ? (
-        <aside className="surface-glass absolute right-3 bottom-3 z-20 flex w-80 max-w-sm flex-col gap-3 rounded-xl border border-border/60 p-3.5 shadow-lg">
+        <aside className="farm-ledger absolute right-3 bottom-3 z-20 flex w-80 max-w-sm flex-col gap-3 rounded-lg p-3.5">
           {selectedPlot.kind === "thread" ? (
             <ThreadPlotInspector
               plot={selectedPlot}

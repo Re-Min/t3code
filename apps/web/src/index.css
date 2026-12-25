@@ -3000,3 +3000,151 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+/* Harmonize T3 chrome (sidebar, buttons, badges, cards) with the nb3 Morning Cascade manor
+   palette while the /farm route is active; unmounting /farm restores standard T3 tokens. */
+html[data-farm-manor="true"],
+html[data-farm-manor="true"] [data-app-sidebar] {
+  --radius: 0.375rem;
+  --control-radius: 0.3125rem;
+  --background: #efeae0;
+  --card: #f4f0e6;
+  --popover: #f4f0e6;
+  --foreground: #241d22;
+  --card-foreground: #241d22;
+  --popover-foreground: #241d22;
+  --muted: #e5dfd0;
+  --muted-foreground: #5f5b56;
+  --secondary: #e2dccb;
+  --secondary-foreground: #2c262a;
+  --accent: #d9d2bf;
+  --accent-foreground: #241d22;
+  --border: #bfb8a6;
+  --input: #b5ae9c;
+  --primary: #3b5873;
+  --primary-foreground: #f8f5ec;
+  --ring: #3b5873;
+  --success: #4a7846;
+  --success-foreground: #2a4c28;
+  --warning: #b8732a;
+  --warning-foreground: #7a4614;
+  --info: #316e7e;
+  --info-foreground: #1e4d59;
+  --error: #a84238;
+  --error-foreground: #7e2b24;
+  --destructive: #a84238;
+  --destructive-foreground: #7e2b24;
+  --sidebar: #e9e4d6;
+  --sidebar-foreground: #241d22;
+  --sidebar-muted-foreground: #625d56;
+  --sidebar-border: #c4beb0;
+  --sidebar-control-surface: #ded8c8;
+  --sidebar-row-hover: #dfd9c9;
+  --sidebar-row-active: #f4f0e4;
+  --sidebar-row-selected: #f4f0e4;
+  --sidebar-stage-fade: #e9e4d6;
+}
+
+html[data-farm-manor="true"].dark,
+html[data-farm-manor="true"].dark [data-app-sidebar] {
+  --background: #232a24;
+  --card: #272f28;
+  --popover: #272f28;
+  --foreground: #ece6d7;
+  --card-foreground: #ece6d7;
+  --popover-foreground: #ece6d7;
+  --muted: #2e3730;
+  --muted-foreground: #a5aa9c;
+  --secondary: #323c34;
+  --secondary-foreground: #ece6d7;
+  --accent: #38443a;
+  --accent-foreground: #f4efe2;
+  --border: #434f44;
+  --input: #4c594d;
+  --primary: #4e6e8c;
+  --primary-foreground: #f6f2e6;
+  --ring: #6e92b2;
+  --success: #6fa062;
+  --success-foreground: #b8e0aa;
+  --warning: #d48c40;
+  --warning-foreground: #f4c686;
+  --info: #4b94a4;
+  --info-foreground: #9edce6;
+  --error: #c45b4e;
+  --error-foreground: #f0a89e;
+  --destructive: #c45b4e;
+  --destructive-foreground: #f0a89e;
+  --sidebar: #1f2620;
+  --sidebar-foreground: #ece6d7;
+  --sidebar-muted-foreground: #9ba294;
+  --sidebar-border: #364137;
+  --sidebar-control-surface: #29322a;
+  --sidebar-row-hover: #2c362e;
+  --sidebar-row-active: #333f35;
+  --sidebar-row-selected: #333f35;
+  --sidebar-stage-fade: #1f2620;
+}
+
+@utility farm-plaque {
+  background: color-mix(in srgb, var(--background) 92%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border: 1px solid #241d22;
+  box-shadow:
+    inset 0 1px 0 rgb(255 252 242 / 55%),
+    inset 0 -2px 0 rgb(36 29 34 / 14%),
+    0 2px 0 rgb(36 29 34 / 26%),
+    0 6px 14px -4px rgb(36 29 34 / 28%);
+
+  @variant dark {
+    background: color-mix(in srgb, var(--card) 92%, transparent);
+    border-color: #161b17;
+    box-shadow:
+      inset 0 1px 0 rgb(244 238 220 / 12%),
+      inset 0 -2px 0 rgb(10 14 11 / 38%),
+      0 2px 0 rgb(12 16 13 / 42%),
+      0 8px 18px -6px rgb(0 0 0 / 48%);
+  }
+}
+
+@utility farm-ledger {
+  background: color-mix(in srgb, var(--card) 96%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border: 1px solid #241d22;
+  box-shadow:
+    inset 0 0 0 2px color-mix(in srgb, var(--border) 65%, transparent),
+    inset 0 3px 0 rgb(255 252 244 / 52%),
+    0 3px 0 rgb(36 29 34 / 28%),
+    0 12px 24px -8px rgb(36 29 34 / 36%);
+
+  @variant dark {
+    background: color-mix(in srgb, var(--card) 95%, transparent);
+    border-color: #141915;
+    box-shadow:
+      inset 0 0 0 2px color-mix(in srgb, var(--border) 55%, transparent),
+      inset 0 3px 0 rgb(244 238 220 / 9%),
+      0 3px 0 rgb(10 14 11 / 48%),
+      0 14px 28px -8px rgb(0 0 0 / 56%);
+  }
+}
+
+@utility farm-map-frame {
+  background: #8e9390;
+  border: 2px solid #241d22;
+  box-shadow:
+    inset 0 2px 0 rgb(228 230 222 / 65%),
+    inset 0 -2px 0 rgb(62 66 68 / 70%),
+    0 3px 0 rgb(36 29 34 / 32%),
+    0 8px 16px -4px rgb(36 29 34 / 34%);
+
+  @variant dark {
+    background: #464f48;
+    border-color: #141915;
+    box-shadow:
+      inset 0 2px 0 rgb(186 194 182 / 24%),
+      inset 0 -2px 0 rgb(22 28 24 / 75%),
+      0 3px 0 rgb(10 14 11 / 45%),
+      0 10px 20px -6px rgb(0 0 0 / 50%);
+  }
+}

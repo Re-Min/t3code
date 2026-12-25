@@ -101,43 +101,128 @@ function drawIsoDiamondOutline(
   ctx.stroke();
 }
 
-function drawRetinaPill(
+function drawManorSignboard(
   ctx: CanvasRenderingContext2D,
   sx: number,
   sy: number,
   text: string,
   options: {
-    readonly bg: string;
-    readonly fg: string;
-    readonly border: string;
-    readonly fontSize?: number;
-    readonly bold?: boolean;
-    readonly padX?: number;
-    readonly height?: number;
+    readonly count?: number;
+    readonly tone: "parchment" | "warning" | "error" | "info" | "success";
+    readonly active?: boolean;
+    readonly pointer?: boolean;
+    readonly compact?: boolean;
   },
 ): void {
-  const fontSize = options.fontSize ?? 11;
-  const height = options.height ?? 20;
-  const padX = options.padX ?? 7;
-  ctx.font = `${options.bold ? "600" : "500"} ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.textAlign = "center";
+  const fontSize = options.compact ? 10 : 11;
+  const height = options.compact ? 18 : 22;
+  const padX = options.compact ? 6 : 8;
+  ctx.font = `${options.active || options.compact ? "600" : "500"} ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  const textWidth = Math.ceil(ctx.measureText(text).width);
-  const boxW = textWidth + padX * 2;
+
+  const labelWidth = Math.ceil(ctx.measureText(text).width);
+  const countText = options.count !== undefined && options.count > 0 ? String(options.count) : null;
+  const countWidth = countText ? Math.ceil(ctx.measureText(countText).width) + 10 : 0;
+  const gap = countText ? 5 : 0;
+  const boxW = padX * 2 + labelWidth + gap + countWidth;
   const x = Math.round(sx - boxW / 2);
   const y = Math.round(sy - height / 2);
-  const radius = Math.min(height / 2, 7);
+
+  let fill = options.active ? "#fbf7eb" : "#efeae0";
+  let fg = "#241d22";
+  let bevel = "#c6bfa9";
+  let highlight = "rgba(255, 253, 246, 0.85)";
+  const outline = options.active ? "#7a5c30" : "#241d22";
+
+  if (options.tone === "warning") {
+    fill = "#c9792c";
+    fg = "#fffaf0";
+    bevel = "#8f4e18";
+    highlight = "rgba(255, 232, 198, 0.45)";
+  } else if (options.tone === "error") {
+    fill = "#b2433a";
+    fg = "#fff8f6";
+    bevel = "#7c2822";
+    highlight = "rgba(255, 212, 206, 0.4)";
+  } else if (options.tone === "info") {
+    fill = "#336b7c";
+    fg = "#eef9fb";
+    bevel = "#214956";
+    highlight = "rgba(202, 242, 250, 0.35)";
+  } else if (options.tone === "success") {
+    fill = "#497546";
+    fg = "#f2faf0";
+    bevel = "#2f502d";
+    highlight = "rgba(216, 245, 210, 0.35)";
+  }
 
   ctx.save();
+  ctx.fillStyle = "rgba(36, 29, 34, 0.28)";
   ctx.beginPath();
-  ctx.roundRect(x, y, boxW, height, radius);
-  ctx.fillStyle = options.bg;
+  ctx.roundRect(x, y + 2, boxW, height, 4);
   ctx.fill();
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = options.border;
+
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.roundRect(x, y, boxW, height, 4);
+  ctx.fill();
+
+  ctx.fillStyle = bevel;
+  ctx.fillRect(x + 2, y + height - 2, boxW - 4, 2);
+  ctx.fillStyle = highlight;
+  ctx.fillRect(x + 2, y + 1, boxW - 4, 1);
+
+  if (!options.compact && options.tone === "parchment") {
+    ctx.fillStyle = "rgba(116, 108, 92, 0.55)";
+    ctx.fillRect(x + 3, y + 3, 1.5, 1.5);
+    ctx.fillRect(x + boxW - 4.5, y + 3, 1.5, 1.5);
+    ctx.fillRect(x + 3, y + height - 4.5, 1.5, 1.5);
+    ctx.fillRect(x + boxW - 4.5, y + height - 4.5, 1.5, 1.5);
+  }
+
+  ctx.lineWidth = options.active ? 1.5 : 1;
+  ctx.strokeStyle = outline;
+  ctx.beginPath();
+  ctx.roundRect(x + 0.5, y + 0.5, boxW - 1, height - 1, 4);
   ctx.stroke();
-  ctx.fillStyle = options.fg;
-  ctx.fillText(text, Math.round(sx), Math.round(sy + 0.5));
+
+  if (options.pointer) {
+    const px = Math.round(sx);
+    const py = y + height - 1;
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.moveTo(px - 3.5, py);
+    ctx.lineTo(px + 3.5, py);
+    ctx.lineTo(px, py + 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(px - 3.5, py + 0.5);
+    ctx.lineTo(px, py + 4);
+    ctx.lineTo(px + 3.5, py + 0.5);
+    ctx.stroke();
+  }
+
+  const textX = x + padX;
+  ctx.fillStyle = fg;
+  ctx.fillText(text, textX, Math.round(sy));
+
+  if (countText) {
+    const pillX = textX + labelWidth + gap;
+    const pillY = Math.round(sy - 7);
+    ctx.fillStyle = options.tone === "parchment" ? "#3b5873" : "rgba(36, 29, 34, 0.28)";
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, countWidth, 14, 3);
+    ctx.fill();
+    ctx.fillStyle = "#f8f5ec";
+    ctx.textAlign = "center";
+    ctx.font = `600 10px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.fillText(countText, pillX + countWidth / 2, Math.round(sy + 0.5));
+  }
+
   ctx.restore();
 }
 
@@ -600,6 +685,22 @@ export function FarmCanvas25D({
               ctx.restore();
             }
 
+            if (plot.kind === "empty") {
+              const stakeX = Math.round(plot.anchor.u + 13);
+              const stakeY = Math.round(plot.anchor.v - 8);
+              ctx.fillStyle = "#241d22";
+              ctx.fillRect(stakeX - 1, stakeY + 3, 4, 8);
+              ctx.fillStyle = "#7a5538";
+              ctx.fillRect(stakeX, stakeY + 4, 2, 6);
+              ctx.fillStyle = "#241d22";
+              ctx.fillRect(stakeX - 4, stakeY - 3, 10, 7);
+              ctx.fillStyle = isHovered ? "#f4ecd6" : "#dfd5bc";
+              ctx.fillRect(stakeX - 3, stakeY - 2, 8, 5);
+              ctx.fillStyle = "#4b6944";
+              ctx.fillRect(stakeX, stakeY - 1, 2, 3);
+              ctx.fillRect(stakeX - 1, stakeY, 4, 1);
+            }
+
             if (plot.cropSprite) {
               const cropImg = assets.crops[plot.cropSprite];
               if (cropImg) {
@@ -726,137 +827,115 @@ export function FarmCanvas25D({
 
       ctx.imageSmoothingEnabled = true;
 
-      // Building waypoint badges (subtle rounded dark-glass tags, brighter on hover)
+      // Whisper-soft morning vignette framing the manor gently into surrounding chrome
+      const edgeFade = ctx.createRadialGradient(
+        camera.width / 2,
+        camera.height / 2,
+        Math.min(camera.width, camera.height) * 0.38,
+        camera.width / 2,
+        camera.height / 2,
+        Math.max(camera.width, camera.height) * 0.72,
+      );
+      edgeFade.addColorStop(0, "rgba(36, 29, 34, 0)");
+      edgeFade.addColorStop(1, "rgba(36, 29, 34, 0.14)");
+      ctx.fillStyle = edgeFade;
+      ctx.fillRect(0, 0, camera.width, camera.height);
+
+      // Diegetic stone & parchment hanging signboards anchored above the 4 Manor landmarks
       for (const building of current.buildings) {
         const isHovered =
           pointer.hoveredBuilding === building.id || current.hoveredBuildingId === building.id;
         const pos = logicalToScreen(building.u, building.v + building.badgeOffsetY, scale);
         if (
-          pos.sx < 20 ||
-          pos.sx > camera.width - 20 ||
+          pos.sx < 24 ||
+          pos.sx > camera.width - 24 ||
           pos.sy < 52 ||
-          pos.sy > camera.height - 52
+          pos.sy > camera.height - 44
         ) {
           continue;
         }
-        const label = current.buildingLabels[building.id];
-        const caption = building.count > 0 ? `${label} · ${building.count}` : label;
-        const bg =
+        const tone =
           building.statusTone === "error"
-            ? "rgba(180, 48, 44, 0.92)"
+            ? "error"
             : building.statusTone === "warning"
-              ? "rgba(182, 114, 28, 0.92)"
-              : isHovered
-                ? "rgba(22, 26, 25, 0.92)"
-                : "rgba(24, 28, 27, 0.72)";
-        drawRetinaPill(ctx, pos.sx, pos.sy, caption, {
-          bg,
-          fg: "#f7f6f2",
-          border: isHovered ? "rgba(255, 255, 255, 0.45)" : "rgba(255, 255, 255, 0.14)",
-          fontSize: 11,
-          bold: isHovered,
-          height: 21,
-          padX: 8,
-        });
+              ? "warning"
+              : "parchment";
+        drawManorSignboard(
+          ctx,
+          pos.sx,
+          pos.sy - (isHovered ? 2 : 0),
+          current.buildingLabels[building.id],
+          {
+            count: building.count,
+            tone,
+            active: isHovered,
+            pointer: true,
+          },
+        );
       }
 
-      // Plot status beacons and hover/selection captions
+      // Plot status beacons and diegetic parchment hover/selection nameplates
       for (const plot of current.plots) {
         const isSelected = plot.key === current.selectedPlotKey;
         const isHovered = plot.key === pointer.hoveredPlotKey;
         const topPos = logicalToScreen(plot.anchor.u, plot.anchor.v - 20, scale);
 
-        if (plot.kind === "empty") {
-          if (isHovered || current.plots.length <= 2) {
-            drawRetinaPill(ctx, topPos.sx, topPos.sy, "+", {
-              bg: "rgba(24, 28, 27, 0.85)",
-              fg: "#f2f4ec",
-              border: "rgba(255, 255, 255, 0.2)",
-              fontSize: 12,
-              bold: true,
-              height: 18,
-              padX: 6,
+        if (plot.kind !== "empty") {
+          if (plot.attentionCode !== null) {
+            const bob = Math.sin(timeSec * 4.5 + plot.slotIndex) * 2.5;
+            const symbol =
+              plot.attentionCode === "approval"
+                ? "!"
+                : plot.attentionCode === "input"
+                  ? "?"
+                  : plot.attentionCode === "plan"
+                    ? "Plan"
+                    : "Error";
+            drawManorSignboard(ctx, topPos.sx, topPos.sy - 4 + bob, symbol, {
+              tone: plot.attentionCode === "error" ? "error" : "warning",
+              compact: true,
+              pointer: true,
+            });
+          } else if (plot.stage === "working") {
+            const dots = Math.floor(timeSec * 3 + plot.slotIndex) % 3;
+            const text =
+              plot.runningSubagentCount > 0
+                ? `+${plot.runningSubagentCount}`
+                : dots === 0
+                  ? "•"
+                  : dots === 1
+                    ? "••"
+                    : "•••";
+            drawManorSignboard(ctx, topPos.sx, topPos.sy - 2, text, {
+              tone: "info",
+              compact: true,
+            });
+          } else if (plot.hasPullRequest) {
+            drawManorSignboard(ctx, topPos.sx, topPos.sy - 2, "PR", {
+              tone: "success",
+              compact: true,
+            });
+          } else if (plot.kind === "project" && plot.threadCount > 1) {
+            drawManorSignboard(ctx, topPos.sx, topPos.sy - 2, `${plot.threadCount}`, {
+              tone: "parchment",
+              compact: true,
             });
           }
-        } else if (plot.attentionCode !== null) {
-          const bob = Math.sin(timeSec * 4.5 + plot.slotIndex) * 2.5;
-          const symbol =
-            plot.attentionCode === "approval"
-              ? "!"
-              : plot.attentionCode === "input"
-                ? "?"
-                : plot.attentionCode === "plan"
-                  ? "Plan"
-                  : "Error";
-          const bg =
-            plot.attentionCode === "error" ? "rgba(188, 56, 48, 0.96)" : "rgba(212, 118, 34, 0.96)";
-          drawRetinaPill(ctx, topPos.sx, topPos.sy - 4 + bob, symbol, {
-            bg,
-            fg: "#fffaf0",
-            border: "rgba(255, 255, 255, 0.35)",
-            fontSize: 10,
-            bold: true,
-            height: 18,
-            padX: 6,
-          });
-        } else if (plot.stage === "working") {
-          const dots = Math.floor(timeSec * 3 + plot.slotIndex) % 3;
-          const text =
-            plot.runningSubagentCount > 0
-              ? `+${plot.runningSubagentCount}`
-              : dots === 0
-                ? "•"
-                : dots === 1
-                  ? "••"
-                  : "•••";
-          drawRetinaPill(ctx, topPos.sx, topPos.sy - 2, text, {
-            bg: "rgba(32, 92, 110, 0.92)",
-            fg: "#eaf9fc",
-            border: "rgba(180, 238, 248, 0.32)",
-            fontSize: 10,
-            bold: true,
-            height: 18,
-            padX: 6,
-          });
-        } else if (plot.hasPullRequest) {
-          drawRetinaPill(ctx, topPos.sx, topPos.sy - 2, "PR", {
-            bg: "rgba(44, 108, 68, 0.92)",
-            fg: "#effcf2",
-            border: "rgba(184, 244, 198, 0.3)",
-            fontSize: 10,
-            bold: true,
-            height: 18,
-            padX: 6,
-          });
-        } else if (plot.kind === "project" && plot.threadCount > 1) {
-          drawRetinaPill(ctx, topPos.sx, topPos.sy - 2, `${plot.threadCount}`, {
-            bg: "rgba(26, 30, 29, 0.84)",
-            fg: "#f4f2ea",
-            border: "rgba(255, 255, 255, 0.16)",
-            fontSize: 10,
-            bold: true,
-            height: 18,
-            padX: 6,
-          });
         }
 
         if (isHovered || isSelected || camera.zoom >= 1.9) {
-          const captionPos = logicalToScreen(plot.anchor.u, plot.anchor.v - 18, scale);
+          const captionPos = logicalToScreen(plot.anchor.u, plot.anchor.v - 19, scale);
           const caption =
             plot.kind === "empty" ? current.emptyPlotLabel : truncateLabel(plot.label, 20);
-          drawRetinaPill(
+          drawManorSignboard(
             ctx,
             captionPos.sx,
-            captionPos.sy - (plot.attentionCode ? 20 : 2),
+            captionPos.sy - (plot.attentionCode ? 22 : 3),
             caption,
             {
-              bg: isSelected ? "rgba(18, 22, 21, 0.94)" : "rgba(24, 28, 27, 0.84)",
-              fg: "#faf8f2",
-              border: isSelected ? "rgba(255, 248, 224, 0.55)" : "rgba(255, 255, 255, 0.18)",
-              fontSize: 11,
-              bold: isSelected,
-              height: 21,
-              padX: 8,
+              tone: "parchment",
+              active: isSelected || isHovered,
+              pointer: true,
             },
           );
         }
