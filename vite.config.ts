@@ -588,6 +588,7 @@ export default defineConfig({
         // The clients have no Effect platform layer to supply these.
         files: [
           "apps/web/**",
+          "apps/farm-web/**",
           "apps/mobile/**",
           "apps/mobile-nitro/**",
           "packages/terminal-ghostty/**",

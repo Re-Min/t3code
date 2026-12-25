@@ -1,0 +1,298 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "ArkPixel12";
+  src: url("/fonts/ark-pixel-12px-zh_hans.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --farm-wood-ink: #2e222f;
+  --farm-wood-deep: #391f21;
+  --farm-wood-border: #4a2d1f;
+  --farm-wood-shadow: #5d2c28;
+  --farm-wood-mid: #8a4836;
+  --farm-wood-light: #bf6f4a;
+  --farm-wood-hi: #e69c69;
+  --farm-wood-nail: #d9b061;
+  --farm-paper: #f6ead0;
+  --farm-paper-warm: #efe0bd;
+  --farm-paper-deep: #e2cfa8;
+  --farm-paper-shadow: #cbb282;
+  --farm-ink: #2c1b12;
+  --farm-ink-muted: #6c4d39;
+  --farm-green: #4e9e42;
+  --farm-green-hi: #87cc5d;
+  --farm-green-lo: #2e6535;
+  --farm-amber: #df922f;
+  --farm-amber-hi: #ffd26e;
+  --farm-amber-lo: #9d591f;
+  --farm-red: #c9463c;
+  --farm-red-hi: #f28e7d;
+  --farm-red-lo: #85282c;
+  --farm-blue: #3888d4;
+  --farm-blue-hi: #89ccf8;
+  --farm-blue-lo: #1f538c;
+  --farm-font-pixel: "ArkPixel12", ui-monospace, "PingFang SC", "Microsoft YaHei", monospace;
+  --farm-font-sans:
+    ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --farm-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #2b1a14;
+  color: var(--farm-ink);
+  font-family: var(--farm-font-sans);
+  user-select: none;
+}
+
+/* Crisp integer-locked pixel typography (no browser faux-bold smearing) */
+.font-pixel {
+  font-family: var(--farm-font-pixel);
+  font-weight: 400;
+  font-synthesis: none;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeSpeed;
+}
+
+.font-ui {
+  font-family: var(--farm-font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-code {
+  font-family: var(--farm-font-mono);
+}
+
+.select-text-ok {
+  user-select: text;
+}
+
+/*
+ * Safari-proof 16-bit Stardew/Mistria bevelled oak + warm parchment 9-slice framing.
+ * Avoids WebKit's blurry SVG border-image bug by stacking exact integer pixel bevels.
+ */
+.px-panel,
+.px-frame-wood {
+  background: var(--farm-paper);
+  color: var(--farm-ink);
+  border: 3px solid var(--farm-wood-mid);
+  box-shadow:
+    0 -3px 0 0 var(--farm-wood-ink),
+    0 3px 0 0 var(--farm-wood-ink),
+    -3px 0 0 0 var(--farm-wood-ink),
+    3px 0 0 0 var(--farm-wood-ink),
+    inset 2px 2px 0 0 #fff9e8,
+    inset -2px -2px 0 0 var(--farm-paper-shadow),
+    0 0 0 1px var(--farm-wood-hi) inset,
+    6px 6px 0 0 rgba(26, 25, 50, 0.36);
+}
+
+.px-panel-dark,
+.px-frame-wood-dark {
+  background: #2b1c17;
+  color: #f6ead0;
+  border: 2px solid #6b3d28;
+  box-shadow:
+    0 -2px 0 0 #170e12,
+    0 2px 0 0 #170e12,
+    -2px 0 0 0 #170e12,
+    2px 0 0 0 #170e12,
+    inset 0 2px 0 0 #4d3023,
+    inset 0 -2px 0 0 #1c110e,
+    4px 4px 0 0 rgba(16, 12, 24, 0.42);
+}
+
+/* Recessed parchment groove for inputs, search bars, and composer areas */
+.px-frame-inset {
+  background: #fffcf4;
+  color: var(--farm-ink);
+  border: 2px solid var(--farm-wood-border);
+  box-shadow:
+    inset 2px 2px 0 0 #d8c296,
+    inset -1px -1px 0 0 #ffffff;
+}
+
+.px-frame-inset:focus,
+.px-frame-inset:focus-within {
+  border-color: var(--farm-blue);
+  box-shadow:
+    inset 2px 2px 0 0 #cde2f7,
+    0 0 0 2px rgba(56, 136, 212, 0.28);
+}
+
+.px-wood-bar {
+  background: linear-gradient(180deg, #9a5a3a 0%, #734028 100%);
+  color: #fff6df;
+  border-bottom: 2px solid var(--farm-wood-ink);
+  box-shadow:
+    inset 0 2px 0 0 #c98657,
+    inset 0 -2px 0 0 #4a2618;
+}
+
+.px-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 10px;
+  cursor: pointer;
+  border: 0;
+  font-weight: 700;
+  line-height: 1.2;
+  transition:
+    transform 60ms steps(2),
+    filter 60ms steps(2);
+  box-shadow:
+    0 -2px 0 0 var(--farm-wood-ink),
+    0 2px 0 0 var(--farm-wood-ink),
+    -2px 0 0 0 var(--farm-wood-ink),
+    2px 0 0 0 var(--farm-wood-ink),
+    inset 2px 2px 0 0 var(--btn-hi, #fff7df),
+    inset -2px -3px 0 0 var(--btn-lo, #d4bc8e),
+    0 3px 0 0 rgba(26, 25, 50, 0.25);
+  background: var(--btn-mid, #f5e6c5);
+  color: var(--btn-fg, #2c1b12);
+}
+
+.px-btn:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+
+.px-btn:focus-visible {
+  outline: 2px solid #ffd84d;
+  outline-offset: 2px;
+}
+
+.px-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow:
+    0 -2px 0 0 var(--farm-wood-ink),
+    0 2px 0 0 var(--farm-wood-ink),
+    -2px 0 0 0 var(--farm-wood-ink),
+    2px 0 0 0 var(--farm-wood-ink),
+    inset 2px 2px 0 0 var(--btn-lo, #d4bc8e);
+}
+
+.px-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 4px,
+    rgba(46, 34, 47, 0.08) 4px,
+    rgba(46, 34, 47, 0.08) 8px
+  );
+}
+
+.px-btn-green {
+  --btn-mid: var(--farm-green);
+  --btn-hi: var(--farm-green-hi);
+  --btn-lo: var(--farm-green-lo);
+  --btn-fg: #ffffff;
+}
+
+.px-btn-amber {
+  --btn-mid: var(--farm-amber);
+  --btn-hi: var(--farm-amber-hi);
+  --btn-lo: var(--farm-amber-lo);
+  --btn-fg: #ffffff;
+}
+
+.px-btn-red {
+  --btn-mid: var(--farm-red);
+  --btn-hi: var(--farm-red-hi);
+  --btn-lo: var(--farm-red-lo);
+  --btn-fg: #ffffff;
+}
+
+.px-btn-blue {
+  --btn-mid: var(--farm-blue);
+  --btn-hi: var(--farm-blue-hi);
+  --btn-lo: var(--farm-blue-lo);
+  --btn-fg: #ffffff;
+}
+
+.px-btn-wood {
+  --btn-mid: #7d4a30;
+  --btn-hi: #b97d50;
+  --btn-lo: #4a281c;
+  --btn-fg: #fff7e2;
+}
+
+/* Raised 16-bit keyboard keycap hint */
+.px-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 4px;
+  font-family: var(--farm-font-pixel);
+  font-size: 10px;
+  line-height: 12px;
+  background: #3d281f;
+  color: #ffe89e;
+  border: 1px solid #180f12;
+  box-shadow:
+    inset 0 1px 0 0 #6b4939,
+    0 2px 0 0 #180f12;
+}
+
+/* High-contrast engineering safety breakout (NEVER softened with cozy wood styling) */
+.safety-card {
+  background: #141114;
+  color: #f7f4f0;
+  border: 2px solid #f59e0b;
+  box-shadow:
+    0 0 0 2px #000000,
+    0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.safety-card-danger {
+  background: #180d0e;
+  color: #fff2f2;
+  border: 2px solid #ef4444;
+  box-shadow:
+    0 0 0 2px #000000,
+    0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.px-scroll {
+  scrollbar-gutter: stable;
+}
+
+.px-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.px-scroll::-webkit-scrollbar-track {
+  background: #e4d1a8;
+  border-left: 1px solid #b59464;
+}
+
+.px-scroll::-webkit-scrollbar-thumb {
+  background: #8a5638;
+  border: 2px solid #391f21;
+  box-shadow: inset 1px 1px 0 0 #c98657;
+}
+
+.px-scroll::-webkit-scrollbar-thumb:hover {
+  background: #a46845;
+}
+
+canvas.pixel-canvas {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
