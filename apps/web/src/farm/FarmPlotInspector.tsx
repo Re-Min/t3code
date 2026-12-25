@@ -1,0 +1,1002 @@
+import { useAtomValue } from "@effect/atom-react";
+import { worktreeSetupStageLabel } from "@t3tools/client-runtime/contract-labels";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/models";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
+import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
+import { PUSH_HOOKS_APPROVAL_QUESTION } from "@t3tools/client-runtime/state/thread-requests";
+import { canSnooze, snoozeWakeLabel } from "@t3tools/client-runtime/state/thread-settled";
+import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type {
+  EnvironmentId,
+  GuestMessageId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2LimitRecoveryUpdate } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
+import { T, msg, useGT, useMessages } from "gt-react";
+import {
+  BotIcon,
+  CheckIcon,
+  ClockIcon,
+  EllipsisIcon,
+  FileDiffIcon,
+  GitBranchIcon,
+  MessageSquareIcon,
+  OctagonAlertIcon,
+  PinIcon,
+  PinOffIcon,
+  PlusIcon,
+  RotateCcwIcon,
+  SquareIcon,
+  SunIcon,
+  TerminalIcon,
+  XIcon,
+  ZoomInIcon,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { ApprovalText } from "~/components/chat/ApprovalText";
+import { ChildThreadApprovals } from "~/components/chat/ChildThreadApprovals";
+import { ComposerPendingApprovalActions } from "~/components/chat/ComposerPendingApprovalActions";
+import { PushHooksApprovalDetails } from "~/components/chat/PushHooksApprovalDetails";
+import { useForceStopThread } from "~/components/chat/useForceStopThread";
+import { requestCustomSnooze } from "~/components/customSnoozeDialogStore";
+import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
+import { pickSnoozePreset, resolveSnoozePresets } from "~/components/Sidebar.snooze";
+import { Badge } from "~/components/ui/badge";
+import { Button } from "~/components/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { toastManager } from "~/components/ui/toast";
+import { useDeadlinePassed } from "~/hooks/useDeadline";
+import { useNowSecond } from "~/hooks/useNowSecond";
+import { useClientSettings } from "~/hooks/useSettings";
+import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
+import { useThreadActions } from "~/hooks/useThreadActions";
+import { useRightPanelStore } from "~/rightPanelStore";
+import { derivePendingApprovals } from "~/session-logic";
+import { useEnvironmentQuery } from "~/state/query";
+import { useEnvironmentScope } from "~/state/session";
+import {
+  childThreadApprovalsAtom,
+  environmentThreadDetails,
+  threadEnvironment,
+} from "~/state/threads";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { useOrchestrationCommand } from "~/state/use-orchestration-command";
+import { vcsEnvironment } from "~/state/vcs";
+import { useTerminalUiStateStore } from "~/terminalUiStateStore";
+import { formatUpcomingTimestamp } from "~/timestampFormat";
+import {
+  isPlotActiveWorkStage,
+  type FarmPlotItem,
+  type FarmPlotStage,
+  type FarmProjectPlot,
+  type FarmThreadPlot,
+} from "./farmProjection";
+
+export function farmStageBadgeVariant(
+  stage: FarmPlotStage,
+): "warning" | "error" | "info" | "success" | "secondary" {
+  switch (stage) {
+    case "approval":
+    case "action":
+    case "request":
+    case "limited":
+    case "woke":
+      return "warning";
+    case "failed":
+      return "error";
+    case "input":
+    case "preparing":
+    case "working":
+    case "waiting":
+      return "info";
+    case "plan":
+    case "ripe_unseen":
+      return "success";
+    case "offline":
+    case "ready":
+    case "sprout":
+    case "snoozed":
+    case "settled":
+      return "secondary";
+  }
+}
+
+export function useFarmStageLabel(): (stage: FarmPlotStage) => string {
+  const gt = useGT();
+  return (stage: FarmPlotStage): string => {
+    switch (stage) {
+      case "approval":
+        return gt`Needs approval`;
+      case "action":
+        return gt`Needs action`;
+      case "input":
+        return gt`Needs input`;
+      case "request":
+        return gt`Guest message`;
+      case "plan":
+        return gt`Review plan`;
+      case "failed":
+        return gt`Failed`;
+      case "limited":
+        return gt`Usage limit`;
+      case "offline":
+        return gt`Offline`;
+      case "preparing":
+        return gt`Setting up`;
+      case "working":
+        return gt`Working`;
+      case "waiting":
+        return gt`Waiting`;
+      case "woke":
+        return gt`Woke`;
+      case "ripe_unseen":
+        return gt`Ready · New`;
+      case "ready":
+        return gt`Ready`;
+      case "sprout":
+        return gt`New`;
+      case "snoozed":
+        return gt`Snoozed`;
+      case "settled":
+        return gt`Settled`;
+    }
+  };
+}
+
+function WorkingDurationTag({ startedAt }: { readonly startedAt: string }) {
+  const m = useMessages();
+  const nowMs = useNowSecond();
+  const startMs = Date.parse(startedAt);
+  if (!Number.isFinite(startMs)) return null;
+  const elapsed = Math.max(0, nowMs - startMs);
+  return (
+    <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+      {formatWorkingDurationLabel(elapsed, m)}
+    </span>
+  );
+}
+
+const selectGuestShare = (thread: EnvironmentThreadStructure | null) =>
+  thread?.projection.thread.guestShare ?? null;
+
+export interface FarmPlotInspectorProps {
+  readonly plot: Exclude<FarmPlotItem, { readonly kind: "empty" }>;
+  readonly nowIso: string;
+  readonly onClose: () => void;
+  readonly onOpenThread: (ref: ScopedThreadRef) => void;
+  readonly onZoomProject: (projectKey: string) => void;
+  readonly onNewThreadInProject: (plot: FarmProjectPlot) => void;
+  readonly onPreparingStagesChange?: (stagesDone: number | null) => void;
+}
+
+export function FarmPlotInspector(props: FarmPlotInspectorProps) {
+  if (props.plot.kind === "thread") {
+    return (
+      <ThreadPlotInspector
+        key={props.plot.key}
+        plot={props.plot}
+        nowIso={props.nowIso}
+        onClose={props.onClose}
+        onOpenThread={props.onOpenThread}
+        onPreparingStagesChange={props.onPreparingStagesChange}
+      />
+    );
+  }
+  return (
+    <ProjectPlotInspector
+      key={props.plot.key}
+      plot={props.plot}
+      onClose={props.onClose}
+      onZoomIn={() => props.onZoomProject(props.plot.key)}
+      onNewThread={() => props.onNewThreadInProject(props.plot as FarmProjectPlot)}
+      onOpenThread={props.onOpenThread}
+    />
+  );
+}
+
+function ThreadPlotInspector({
+  plot,
+  nowIso,
+  onClose,
+  onOpenThread,
+  onPreparingStagesChange,
+}: {
+  readonly plot: FarmThreadPlot;
+  readonly nowIso: string;
+  readonly onClose: () => void;
+  readonly onOpenThread: (ref: ScopedThreadRef) => void;
+  readonly onPreparingStagesChange?: ((stagesDone: number | null) => void) | undefined;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const stageLabel = useFarmStageLabel();
+  const threadRef = scopeThreadRef(plot.environmentId, plot.threadId);
+  const threadActions = useThreadActions();
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const canOperate = useEnvironmentScope(plot.environmentId, AuthOrchestrationOperateScope);
+
+  // Lazy per-selected-thread subscriptions: 0 extra streams for unselected courtyard plots.
+  const pendingRequests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef));
+  const childApprovals = useAtomValue(childThreadApprovalsAtom(threadRef));
+  const runStop = useAtomValue(environmentThreadDetails.runStopAtom(threadRef));
+  const guestShare = useAtomValue(
+    environmentThreadDetails.quietThreadAtom(threadRef),
+    selectGuestShare,
+  );
+  const worktreeSetupQuery = useEnvironmentQuery(
+    plot.stage === "preparing"
+      ? vcsEnvironment.worktreeSetup({
+          environmentId: plot.environmentId,
+          input: { threadId: plot.threadId },
+        })
+      : null,
+  );
+  const worktreeSetup = worktreeSetupQuery.isSuccess ? worktreeSetupQuery.data : null;
+
+  const completedSetupStages =
+    worktreeSetup?.stages.filter((stage) => stage.status === "done" || stage.status === "skipped")
+      .length ?? null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forwards selected plot's live worktree setup stage count to the canvas progress bar
+  useEffect(() => {
+    onPreparingStagesChange?.(plot.stage === "preparing" ? completedSetupStages : null);
+    return () => {
+      onPreparingStagesChange?.(null);
+    };
+  }, [completedSetupStages, onPreparingStagesChange, plot.stage]);
+
+  const respondToApproval = useOrchestrationCommand(threadEnvironment.respondToApproval, {
+    reportFailure: false,
+  });
+  const resolveGuestMessage = useOrchestrationCommand(threadEnvironment.resolveGuestMessage, {
+    label: "resolve guest message",
+  });
+  const updateMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
+  const interruptTurn = useOrchestrationCommand(threadEnvironment.interruptTurn, {
+    reportFailure: false,
+  });
+  const cancelWorktreeSetup = useAtomCommand(vcsEnvironment.cancelWorktreeSetup, {
+    reportFailure: false,
+  });
+  const { canForceStop, stoppingThreadId, forceStopThread } = useForceStopThread(
+    plot.environmentId,
+  );
+  const actionMenu = useThreadActionMenu({
+    threadRef,
+    projectCwd: plot.worktreePath,
+    canShareWithGuest: true,
+  });
+
+  const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
+  const [busyGuestIds, setBusyGuestIds] = useState<ReadonlySet<GuestMessageId>>(() => new Set());
+  const [limitBusy, setLimitBusy] = useState<"resume" | "snooze" | null>(null);
+  const [stopping, setStopping] = useState(false);
+
+  const pendingApprovals = derivePendingApprovals(pendingRequests?.approvals ?? []);
+  const activeApproval = pendingApprovals[0] ?? null;
+  const pendingGuestMessages =
+    guestShare?.messages.filter((message) => message.status === "pending") ?? [];
+
+  const canSnoozeNow = canSnooze(plot.thread, { now: nowIso });
+  const snoozePresets = resolveSnoozePresets(
+    new Date(nowIso),
+    timestampFormat,
+    plot.environmentId,
+    m,
+  );
+
+  const limitResetAt = plot.usageLimitResetAt;
+  const limitResetMs = limitResetAt ? Date.parse(limitResetAt) : null;
+  const limitResetPassed = useDeadlinePassed(
+    limitResetMs !== null && Number.isFinite(limitResetMs) ? limitResetMs : null,
+  );
+  const limitRunId = plot.thread.latestRun?.runId ?? plot.thread.limitRecovery?.runId ?? null;
+  const limitScheduledResume =
+    limitRunId !== null &&
+    limitResetAt !== null &&
+    plot.thread.limitRecovery?.runId === limitRunId &&
+    plot.thread.limitRecovery.resetAt === limitResetAt &&
+    plot.thread.limitRecovery.autoResume;
+  const limitSnoozed =
+    limitRunId !== null &&
+    limitResetAt !== null &&
+    limitRecoveryOwnsSnooze({
+      runId: limitRunId,
+      resetAt: limitResetAt,
+      recovery: plot.thread.limitRecovery ?? null,
+      snoozedUntil: plot.snoozedUntil,
+    }) &&
+    !limitResetPassed;
+
+  const activeWork = isPlotActiveWorkStage(plot.stage);
+  const isUnresponsiveStop = runStop?.state === "unresponsive";
+
+  const openWithSurface = (surface: "diff" | "terminal" | "subagents" | "pull-request") => {
+    if (surface === "terminal") {
+      useTerminalUiStateStore.getState().setTerminalOpen(threadRef, true);
+    } else if (surface === "diff") {
+      useRightPanelStore.getState().open(threadRef, "diff");
+    } else if (surface === "subagents") {
+      useRightPanelStore.getState().open(threadRef, "subagents");
+    } else if (surface === "pull-request") {
+      const currentLink = resolveThreadCurrentPullRequestLink(plot.thread.pullRequests);
+      if (currentLink) {
+        useRightPanelStore.getState().openPullRequest(threadRef, {
+          environmentId: plot.environmentId,
+          projectId: plot.projectId,
+          host: currentLink.host,
+          repository: currentLink.repository,
+          number: currentLink.number,
+          url: currentLink.url,
+        });
+      } else {
+        useRightPanelStore.getState().open(threadRef, "pull-requests");
+      }
+    }
+    onOpenThread(threadRef);
+  };
+
+  const handleRespondToApproval = async (
+    requestId: RuntimeRequestId,
+    decision: ProviderApprovalDecision,
+  ) => {
+    if (!canOperate || respondingApprovalId !== null) return;
+    setRespondingApprovalId(requestId);
+    const result = await respondToApproval({
+      environmentId: plot.environmentId,
+      input: { threadId: plot.threadId, requestId, decision },
+    });
+    setRespondingApprovalId(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Failed to submit approval decision.")),
+        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+      });
+    }
+  };
+
+  const handleResolveGuest = async (
+    guestMessageId: GuestMessageId,
+    decision: "send" | "dismiss",
+  ) => {
+    setBusyGuestIds((prev) => new Set(prev).add(guestMessageId));
+    await resolveGuestMessage({
+      environmentId: plot.environmentId,
+      input: { threadId: plot.threadId, guestMessageId, decision },
+    });
+    setBusyGuestIds((prev) => {
+      const next = new Set(prev);
+      next.delete(guestMessageId);
+      return next;
+    });
+  };
+
+  const handleToggleLimitRecovery = async (action: "resume" | "snooze") => {
+    if (!limitRunId || !limitResetAt || limitBusy !== null) return;
+    setLimitBusy(action);
+    const recovery: OrchestrationV2LimitRecoveryUpdate = {
+      runId: limitRunId,
+      resetAt: limitResetAt,
+      ...(action === "resume" ? { autoResume: !limitScheduledResume } : { snooze: !limitSnoozed }),
+    };
+    const result = await updateMetadata({
+      environmentId: plot.environmentId,
+      input: { threadId: plot.threadId, limitRecovery: recovery },
+    });
+    setLimitBusy(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not update limit recovery")),
+        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+      });
+    }
+  };
+
+  const handleStopRun = async () => {
+    if (!canOperate || stopping) return;
+    setStopping(true);
+    const result = await interruptTurn({
+      environmentId: plot.environmentId,
+      input: {
+        threadId: plot.threadId,
+        ...(plot.thread.runtime?.activeRunId ? { runId: plot.thread.runtime.activeRunId } : {}),
+      },
+    });
+    setStopping(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Failed to stop thread")),
+        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+      });
+    }
+  };
+
+  const handlePickSnooze = async (presetId: string) => {
+    const preset =
+      presetId === "custom"
+        ? await requestCustomSnooze()
+        : pickSnoozePreset(snoozePresets, presetId, timestampFormat, plot.environmentId, m);
+    if (!preset) return;
+    const result = await threadActions.snoozeThread(threadRef, preset.snoozedUntil);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Failed to snooze thread")),
+        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+      });
+    }
+  };
+
+  const handleOpenChildThread = (childThreadId: ThreadId, envId?: EnvironmentId) => {
+    onOpenThread(scopeThreadRef(envId ?? plot.environmentId, childThreadId));
+  };
+
+  const prBadgeVariant =
+    plot.prHealth === "failing"
+      ? "error"
+      : plot.prHealth === "conflicting"
+        ? "warning"
+        : plot.prHealth === "approved"
+          ? "success"
+          : "info";
+
+  const runningSetupStage =
+    worktreeSetup?.stages.find((stage) => stage.status === "running") ?? null;
+
+  return (
+    <>
+      {/* Header: exact 17-state status, workspace badges, live duration & close */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge size="sm" variant={farmStageBadgeVariant(plot.stage)}>
+              {stageLabel(plot.stage)}
+            </Badge>
+            {plot.isWorktree ? (
+              <Badge size="sm" variant="outline">
+                <GitBranchIcon />
+                <T>Worktree</T>
+              </Badge>
+            ) : null}
+            {plot.pullRequestCount > 0 ? (
+              <Badge size="sm" variant={prBadgeVariant}>
+                <PullRequestGlyph.pullRequest />
+                {plot.pullRequestCount}
+              </Badge>
+            ) : null}
+            {plot.groupName ? (
+              <Badge size="sm" variant="secondary">
+                {plot.groupName}
+              </Badge>
+            ) : null}
+            {plot.hasUnsentDraft ? (
+              <Badge size="sm" variant="outline">
+                <T>Draft</T>
+              </Badge>
+            ) : null}
+            {activeWork && plot.workingStartedAt ? (
+              <WorkingDurationTag startedAt={plot.workingStartedAt} />
+            ) : null}
+          </div>
+          <h2 className="truncate text-sm font-semibold text-foreground">{plot.label}</h2>
+          <p className="truncate text-xs text-muted-foreground">
+            {plot.projectTitle}
+            {plot.branch ? ` · ${plot.branch}` : ""}
+            {plot.modelLabel ? ` · ${plot.modelLabel}` : ""}
+            {plot.isSnoozed && plot.snoozedUntil
+              ? ` · ${snoozeWakeLabel(plot.snoozedUntil, { now: nowIso }, m)}`
+              : ""}
+          </p>
+        </div>
+        <Button size="icon-xs" variant="ghost" aria-label={gt`Close inspector`} onClick={onClose}>
+          <XIcon />
+        </Button>
+      </div>
+
+      {/* Conditional in-situ decision cards (zero clutter when calm) */}
+      {activeApproval ? (
+        <section
+          aria-label={gt`Pending approval`}
+          className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/8 p-2.5 text-xs"
+        >
+          {activeApproval.pushHooks ? (
+            <>
+              <p className="font-medium text-foreground">{m(PUSH_HOOKS_APPROVAL_QUESTION)}</p>
+              <PushHooksApprovalDetails pushHooks={activeApproval.pushHooks} />
+            </>
+          ) : (
+            <div className="max-h-20 overflow-y-auto">
+              <ApprovalText text={activeApproval.detail || activeApproval.requestKind} />
+            </div>
+          )}
+          {activeApproval.reason ? (
+            <p className="line-clamp-2 text-muted-foreground">{activeApproval.reason}</p>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <ComposerPendingApprovalActions
+              environmentId={plot.environmentId}
+              requestId={activeApproval.requestId}
+              isResponding={respondingApprovalId === activeApproval.requestId}
+              canRespond={activeApproval.responseCapability === "live"}
+              disabled={!canOperate}
+              options={activeApproval.options}
+              onRespondToApproval={handleRespondToApproval}
+            />
+          </div>
+        </section>
+      ) : null}
+
+      {childApprovals.length > 0 ? (
+        <div className="max-h-44 overflow-y-auto">
+          <ChildThreadApprovals threadRef={threadRef} onOpenThread={handleOpenChildThread} />
+        </div>
+      ) : null}
+
+      {pendingGuestMessages.length > 0 ? (
+        <section
+          aria-label={gt`Guest messages waiting`}
+          className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/8 p-2.5 text-xs"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-foreground">
+              {guestShare?.guestName ?? gt`Guest`} · {pendingGuestMessages.length}
+            </span>
+          </div>
+          {pendingGuestMessages.slice(0, 2).map((message) => {
+            const busy = busyGuestIds.has(message.id);
+            return (
+              <div key={message.id} className="flex flex-col gap-1.5">
+                <p className="line-clamp-3 whitespace-pre-wrap text-foreground/90">
+                  {message.text || gt`Attachment`}
+                </p>
+                {canOperate ? (
+                  <div className="flex items-center justify-end gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => void handleResolveGuest(message.id, "dismiss")}
+                    >
+                      <T>Dismiss</T>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={busy}
+                      onClick={() => void handleResolveGuest(message.id, "send")}
+                    >
+                      <T>Send</T>
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </section>
+      ) : null}
+
+      {plot.stage === "limited" ? (
+        <section
+          aria-label={gt`Usage limit recovery`}
+          className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/8 p-2.5 text-xs"
+        >
+          <p className="text-foreground">
+            {limitResetAt
+              ? limitResetPassed
+                ? gt`Usage limit reset. Ready to resume.`
+                : gt`Resets ${{
+                    time: formatUpcomingTimestamp(
+                      limitResetAt,
+                      timestampFormat,
+                      undefined,
+                      undefined,
+                      m,
+                    ),
+                  }}`
+              : gt`Usage limit reached.`}
+          </p>
+          {limitRunId && limitResetAt && canOperate ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="default"
+                disabled={limitBusy !== null}
+                onClick={() => void handleToggleLimitRecovery("resume")}
+              >
+                {limitScheduledResume
+                  ? gt`Cancel auto-resume`
+                  : limitResetPassed
+                    ? gt`Resume now`
+                    : gt`Resume at reset`}
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={limitBusy !== null || (!limitSnoozed && limitResetPassed)}
+                onClick={() => void handleToggleLimitRecovery("snooze")}
+              >
+                {limitSnoozed ? gt`Wake now` : gt`Snooze until reset`}
+              </Button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {plot.stage === "preparing" && worktreeSetup ? (
+        <section
+          aria-label={gt`Worktree setup`}
+          className="flex items-center justify-between gap-2 rounded-md border border-info/35 bg-info/8 px-2.5 py-2 text-xs"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-medium text-foreground">
+              {runningSetupStage
+                ? worktreeSetupStageLabel(runningSetupStage.id, m)
+                : gt`Setting up worktree…`}
+              {runningSetupStage?.percent != null ? ` (${runningSetupStage.percent}%)` : ""}
+            </p>
+            <p className="text-2xs text-muted-foreground tabular-nums">
+              {completedSetupStages ?? 0} / {worktreeSetup.stages.length}
+            </p>
+          </div>
+          {worktreeSetup.phase === "running" && canOperate ? (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() =>
+                void cancelWorktreeSetup({
+                  environmentId: plot.environmentId,
+                  input: { threadId: plot.threadId },
+                })
+              }
+            >
+              <T>Cancel</T>
+            </Button>
+          ) : null}
+        </section>
+      ) : null}
+
+      {(plot.stage === "working" || plot.stage === "waiting" || isUnresponsiveStop) &&
+      canOperate ? (
+        <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/40 px-2.5 py-1.5 text-xs">
+          <span className="truncate text-muted-foreground">
+            {isUnresponsiveStop
+              ? gt`Not responding to Stop`
+              : plot.isStopRequested
+                ? gt`Stopping…`
+                : plot.stage === "waiting"
+                  ? plot.isWatchingPr
+                    ? gt`Watching pull request checks`
+                    : gt`Waiting on background work`
+                  : plot.runningSubagentCount > 0
+                    ? gt`${{ count: plot.runningSubagentCount }} subagent(s) active`
+                    : gt`Agent is running`}
+          </span>
+          {isUnresponsiveStop && canForceStop ? (
+            <Button
+              size="xs"
+              variant="destructive"
+              disabled={stoppingThreadId === plot.threadId}
+              onClick={() => void forceStopThread(plot.threadId, runStop?.runId)}
+            >
+              <OctagonAlertIcon />
+              <span>
+                <T>Force stop</T>
+              </span>
+            </Button>
+          ) : (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={stopping || plot.isStopRequested}
+              onClick={() => void handleStopRun()}
+            >
+              <SquareIcon />
+              <span>
+                <T>Stop</T>
+              </span>
+            </Button>
+          )}
+        </div>
+      ) : null}
+
+      {plot.stage === "failed" && plot.thread.runtime?.lastError ? (
+        <p className="line-clamp-2 rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-xs text-destructive-foreground">
+          {plot.thread.runtime.lastError}
+        </p>
+      ) : null}
+
+      {/* Direct right-panel surface shortcuts (sets surface in store before navigating) */}
+      <div className="flex flex-wrap items-center gap-1 border-y border-border/50 py-1.5">
+        <Button size="xs" variant="ghost" onClick={() => openWithSurface("diff")}>
+          <FileDiffIcon />
+          <span>
+            <T>Diff</T>
+          </span>
+        </Button>
+        <Button size="xs" variant="ghost" onClick={() => openWithSurface("terminal")}>
+          <TerminalIcon />
+          <span>
+            <T>Terminal</T>
+          </span>
+        </Button>
+        {plot.runningSubagentCount > 0 ? (
+          <Button size="xs" variant="ghost" onClick={() => openWithSurface("subagents")}>
+            <BotIcon />
+            <span>{plot.runningSubagentCount}</span>
+          </Button>
+        ) : null}
+        {plot.pullRequestCount > 0 ? (
+          <Button size="xs" variant="ghost" onClick={() => openWithSurface("pull-request")}>
+            <PullRequestGlyph.pullRequest />
+            <span>
+              <T>PR</T>
+            </span>
+          </Button>
+        ) : null}
+      </div>
+
+      {/* Bottom primary CTA + quick triage + full 22-action T3 menu */}
+      <div className="flex items-center gap-1.5">
+        {plot.stage === "ripe_unseen" ? (
+          <>
+            <Button
+              size="sm"
+              variant="default"
+              className="flex-1"
+              onClick={() => openWithSurface("diff")}
+            >
+              <FileDiffIcon />
+              <span>
+                <T>Inspect diff</T>
+              </span>
+            </Button>
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-sm"
+                  variant="outline"
+                  aria-label={gt`Open thread`}
+                  onClick={() => onOpenThread(threadRef)}
+                >
+                  <MessageSquareIcon />
+                </Button>
+              }
+              label={gt`Open thread`}
+            />
+          </>
+        ) : (
+          <Button
+            size="sm"
+            variant="default"
+            className="flex-1"
+            onClick={() => onOpenThread(threadRef)}
+          >
+            <MessageSquareIcon />
+            <span>
+              {plot.stage === "plan" ? (
+                <T>Review plan</T>
+              ) : plot.stage === "input" || plot.stage === "action" ? (
+                <T>Answer in thread</T>
+              ) : (
+                <T>Open thread</T>
+              )}
+            </span>
+          </Button>
+        )}
+
+        <SharedTooltipTrigger
+          render={
+            <Button
+              size="icon-sm"
+              variant="outline"
+              aria-label={plot.stage === "settled" ? gt`Reopen thread` : gt`Settle thread`}
+              onClick={() => {
+                if (plot.stage === "settled") {
+                  void threadActions.unsettleThread(threadRef);
+                } else {
+                  void threadActions.settleThread(threadRef);
+                }
+              }}
+            >
+              {plot.stage === "settled" ? <RotateCcwIcon /> : <CheckIcon />}
+            </Button>
+          }
+          label={plot.stage === "settled" ? gt`Reopen` : gt`Settle`}
+        />
+
+        {plot.isSnoozed || plot.isWokeUnseen ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                size="icon-sm"
+                variant="outline"
+                aria-label={gt`Wake thread`}
+                onClick={() => void threadActions.unsnoozeThread(threadRef)}
+              >
+                <SunIcon />
+              </Button>
+            }
+            label={gt`Wake`}
+          />
+        ) : canSnoozeNow ? (
+          <Menu>
+            <SharedTooltipTrigger
+              render={
+                <MenuTrigger
+                  render={
+                    <Button size="icon-sm" variant="outline" aria-label={gt`Snooze thread`}>
+                      <ClockIcon />
+                    </Button>
+                  }
+                />
+              }
+              label={gt`Snooze`}
+            />
+            <MenuPopup side="top" align="end" width="content">
+              {snoozePresets.map((preset) => (
+                <MenuItem key={preset.id} onClick={() => void handlePickSnooze(preset.id)}>
+                  <span className="flex w-full items-center justify-between gap-4">
+                    <span>{preset.label}</span>
+                    {preset.whenLabel ? (
+                      <span className="text-xs text-muted-foreground">{preset.whenLabel}</span>
+                    ) : null}
+                  </span>
+                </MenuItem>
+              ))}
+              <MenuSeparator />
+              <MenuItem onClick={() => void handlePickSnooze("custom")}>
+                <T>Custom…</T>
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+        ) : (
+          <SharedTooltipTrigger
+            render={
+              <Button size="icon-sm" variant="outline" disabled aria-label={gt`Cannot snooze now`}>
+                <ClockIcon />
+              </Button>
+            }
+            label={gt`Finish active work or approvals before snoozing`}
+          />
+        )}
+
+        <SharedTooltipTrigger
+          render={
+            <Button
+              size="icon-sm"
+              variant="outline"
+              aria-label={plot.isPinned ? gt`Unpin thread` : gt`Pin thread`}
+              onClick={() => {
+                if (plot.isPinned) {
+                  void threadActions.confirmAndUnpinThread(threadRef);
+                } else {
+                  void threadActions.pinThread(threadRef);
+                }
+              }}
+            >
+              {plot.isPinned ? <PinOffIcon /> : <PinIcon />}
+            </Button>
+          }
+          label={plot.isPinned ? gt`Unpin` : gt`Pin`}
+        />
+
+        <SharedTooltipTrigger
+          render={
+            <Button
+              size="icon-sm"
+              variant="outline"
+              aria-label={gt`More thread actions`}
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                actionMenu.openMenu({ x: rect.left, y: rect.top - 4 });
+              }}
+            >
+              <EllipsisIcon />
+            </Button>
+          }
+          label={gt`More actions`}
+        />
+      </div>
+    </>
+  );
+}
+
+function ProjectPlotInspector({
+  plot,
+  onClose,
+  onZoomIn,
+  onNewThread,
+  onOpenThread,
+}: {
+  readonly plot: FarmProjectPlot;
+  readonly onClose: () => void;
+  readonly onZoomIn: () => void;
+  readonly onNewThread: () => void;
+  readonly onOpenThread: (ref: ScopedThreadRef) => void;
+}) {
+  const gt = useGT();
+  const stageLabel = useFarmStageLabel();
+  const previewThreads = plot.threads.slice(0, 5);
+
+  return (
+    <>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge size="sm" variant={farmStageBadgeVariant(plot.stage)}>
+              {stageLabel(plot.stage)}
+            </Badge>
+            <Badge size="sm" variant="secondary">
+              {plot.threadCount} <T>threads</T>
+            </Badge>
+            {plot.attentionCount + plot.failedCount + plot.limitedCount > 0 ? (
+              <Badge size="sm" variant="warning">
+                {plot.attentionCount + plot.failedCount + plot.limitedCount} <T>needs you</T>
+              </Badge>
+            ) : null}
+            {plot.ripeUnseenCount > 0 ? (
+              <Badge size="sm" variant="success">
+                {plot.ripeUnseenCount} <T>new</T>
+              </Badge>
+            ) : null}
+          </div>
+          <h2 className="truncate text-sm font-semibold text-foreground">{plot.label}</h2>
+          <p className="truncate text-xs text-muted-foreground">{plot.workspaceRoot}</p>
+        </div>
+        <Button size="icon-xs" variant="ghost" aria-label={gt`Close inspector`} onClick={onClose}>
+          <XIcon />
+        </Button>
+      </div>
+
+      {previewThreads.length > 0 ? (
+        <div className="flex flex-col gap-1 border-y border-border/50 py-2">
+          {previewThreads.map(({ thread, stage }) => (
+            <Button
+              key={thread.id}
+              size="xs"
+              variant="ghost"
+              className="w-full justify-between"
+              onClick={() => onOpenThread(scopeThreadRef(plot.environmentId, thread.id))}
+            >
+              <span className="min-w-0 truncate">{thread.title}</span>
+              <Badge size="sm" variant={farmStageBadgeVariant(stage)}>
+                {stageLabel(stage)}
+              </Badge>
+            </Button>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="flex items-center gap-1.5">
+        <Button size="sm" variant="default" className="flex-1" onClick={onZoomIn}>
+          <ZoomInIcon />
+          <span>
+            <T>Inspect plot</T>
+          </span>
+        </Button>
+        <Button size="sm" variant="outline" onClick={onNewThread}>
+          <PlusIcon />
+          <span>
+            <T>New thread</T>
+          </span>
+        </Button>
+      </div>
+    </>
+  );
+}

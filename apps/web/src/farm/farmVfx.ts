@@ -1,8 +1,24 @@
+export type FarmVfxEmitterKind =
+  | "approval"
+  | "action"
+  | "input"
+  | "request"
+  | "plan"
+  | "failed"
+  | "limited"
+  | "preparing"
+  | "working"
+  | "waiting"
+  | "woke"
+  | "ripe_unseen";
+
 export interface FarmVfxPlotEmitter {
   readonly u: number;
   readonly v: number;
-  readonly kind: "working" | "ripe" | "attention";
+  readonly kind: FarmVfxEmitterKind;
   readonly phase: number;
+  /** Optional 0..6 completed stage count for `preparing` worktree setup progress bar. */
+  readonly progressStages?: number | null;
 }
 
 /**
@@ -48,7 +64,7 @@ export function drawFarmWaterVfx(ctx: CanvasRenderingContext2D, timeSec: number)
   ctx.fillRect(106, 120, 3, 3);
 }
 
-/** Pixel-locked atmosphere particles driven by live active/ripe/attention plot states. */
+/** Pixel-locked atmosphere & plot-local particles driven strictly by live T3 states. */
 export function drawFarmForegroundVfx(
   ctx: CanvasRenderingContext2D,
   timeSec: number,
@@ -75,30 +91,113 @@ export function drawFarmForegroundVfx(
     }
   }
 
-  // Plot-local natural feedback particles
+  // Plot-local natural feedback particles — calm states (ready/sprout/snoozed/settled) emit nothing
   for (const emitter of emitters) {
-    if (emitter.kind === "working") {
-      // Crisp irrigation mist droplets around watered active beds
-      for (let i = 0; i < 2; i += 1) {
-        const t = (timeSec * 1.15 + emitter.phase + i * 0.5) % 1;
-        const dx = Math.round(Math.cos(emitter.phase * 6 + i * 3.1) * (4 + t * 4));
-        const dy = Math.round(-6 - Math.sin(t * Math.PI) * 7);
-        ctx.fillStyle = `rgba(148, 224, 236, ${((1 - t) * 0.78).toFixed(3)})`;
-        ctx.fillRect(Math.round(emitter.u) + dx, Math.round(emitter.v) + dy, 1, 2);
+    const ux = Math.round(emitter.u);
+    const uy = Math.round(emitter.v);
+
+    switch (emitter.kind) {
+      case "working": {
+        // Crisp irrigation mist droplets around actively running beds
+        for (let i = 0; i < 2; i += 1) {
+          const t = (timeSec * 1.15 + emitter.phase + i * 0.5) % 1;
+          const dx = Math.round(Math.cos(emitter.phase * 6 + i * 3.1) * (4 + t * 4));
+          const dy = Math.round(-6 - Math.sin(t * Math.PI) * 7);
+          ctx.fillStyle = `rgba(148, 224, 236, ${((1 - t) * 0.78).toFixed(3)})`;
+          ctx.fillRect(ux + dx, uy + dy, 1, 2);
+        }
+        break;
       }
-    } else if (emitter.kind === "ripe") {
-      // Soft golden harvest pollen glints
-      const t = (timeSec * 0.7 + emitter.phase) % 1;
-      const dx = Math.round(Math.sin(t * Math.PI * 2 + emitter.phase * 4) * 7);
-      const dy = Math.round(-8 - t * 11);
-      const alpha = Math.sin(t * Math.PI) * 0.85;
-      ctx.fillStyle = `rgba(244, 214, 118, ${alpha.toFixed(3)})`;
-      ctx.fillRect(Math.round(emitter.u) + dx, Math.round(emitter.v) + dy, 2, 2);
-    } else {
-      // Subtle pulsing coral beacon pixel ring for plots waiting on user input/approval
-      const pulse = 0.45 + 0.55 * Math.sin(timeSec * 4.2 + emitter.phase);
-      ctx.fillStyle = `rgba(236, 120, 96, ${(0.55 * pulse).toFixed(3)})`;
-      ctx.fillRect(Math.round(emitter.u) - 1, Math.round(emitter.v) - 24, 2, 2);
+      case "preparing": {
+        // Crisp 6-segment pixel worktree setup progress bar + subtle soil flecks
+        const barW = 20;
+        const bx = ux - Math.floor(barW / 2);
+        const by = uy + 7;
+        ctx.fillStyle = "#241d22";
+        ctx.fillRect(bx, by, barW, 4);
+        const filled =
+          emitter.progressStages != null
+            ? Math.max(1, Math.min(6, emitter.progressStages))
+            : (Math.floor(timeSec * 2.2 + emitter.phase * 6) % 6) + 1;
+        for (let seg = 0; seg < 6; seg += 1) {
+          ctx.fillStyle = seg < filled ? "#76c8d8" : "#443d3a";
+          ctx.fillRect(bx + 1 + seg * 3, by + 1, 2, 2);
+        }
+        const t = (timeSec * 1.4 + emitter.phase) % 1;
+        const dx = Math.round(Math.sin(t * Math.PI * 2 + emitter.phase * 5) * 6);
+        const dy = Math.round(-4 - Math.sin(t * Math.PI) * 5);
+        ctx.fillStyle = `rgba(182, 146, 108, ${((1 - t) * 0.72).toFixed(3)})`;
+        ctx.fillRect(ux + dx, uy + dy, 2, 1);
+        break;
+      }
+      case "waiting": {
+        // Single slow-breathing pale cyan dewdrop (waiting on PR checks or background work)
+        const pulse = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(timeSec * 1.8 + emitter.phase * 6));
+        ctx.fillStyle = `rgba(154, 218, 228, ${pulse.toFixed(3)})`;
+        ctx.fillRect(ux - 1, uy - 17, 2, 2);
+        break;
+      }
+      case "ripe_unseen": {
+        // Exclusive golden harvest pollen glints for freshly completed, unvisited work
+        for (let i = 0; i < 2; i += 1) {
+          const t = (timeSec * 0.68 + emitter.phase + i * 0.47) % 1;
+          const dx = Math.round(Math.sin(t * Math.PI * 2 + emitter.phase * 4 + i * 2.3) * 7);
+          const dy = Math.round(-7 - t * 11);
+          const alpha = Math.sin(t * Math.PI) * 0.88;
+          ctx.fillStyle = `rgba(246, 218, 122, ${alpha.toFixed(3)})`;
+          ctx.fillRect(ux + dx, uy + dy, 2, 2);
+        }
+        break;
+      }
+      case "woke": {
+        // Cool morning-dew sparkles showing a snoozed plot just woke up
+        const t = (timeSec * 0.8 + emitter.phase) % 1;
+        const dx = Math.round(Math.cos(t * Math.PI * 2 + emitter.phase * 5) * 6);
+        const dy = Math.round(-6 - t * 10);
+        const alpha = Math.sin(t * Math.PI) * 0.85;
+        ctx.fillStyle = `rgba(232, 246, 255, ${alpha.toFixed(3)})`;
+        ctx.fillRect(ux + dx, uy + dy, 2, 2);
+        break;
+      }
+      case "approval":
+      case "action": {
+        const pulse = 0.45 + 0.55 * Math.sin(timeSec * 4.2 + emitter.phase * 6);
+        ctx.fillStyle = `rgba(236, 120, 96, ${(0.62 * pulse).toFixed(3)})`;
+        ctx.fillRect(ux - 1, uy - 23, 2, 2);
+        break;
+      }
+      case "input": {
+        const pulse = 0.45 + 0.55 * Math.sin(timeSec * 3.8 + emitter.phase * 6);
+        ctx.fillStyle = `rgba(118, 200, 232, ${(0.62 * pulse).toFixed(3)})`;
+        ctx.fillRect(ux - 1, uy - 23, 2, 2);
+        break;
+      }
+      case "request": {
+        const pulse = 0.45 + 0.55 * Math.sin(timeSec * 3.6 + emitter.phase * 6);
+        ctx.fillStyle = `rgba(242, 190, 94, ${(0.65 * pulse).toFixed(3)})`;
+        ctx.fillRect(ux - 1, uy - 23, 2, 2);
+        break;
+      }
+      case "plan": {
+        const pulse = 0.4 + 0.45 * Math.sin(timeSec * 2.2 + emitter.phase * 6);
+        ctx.fillStyle = `rgba(124, 212, 168, ${(0.58 * pulse).toFixed(3)})`;
+        ctx.fillRect(ux - 1, uy - 21, 2, 2);
+        break;
+      }
+      case "limited": {
+        const pulse = 0.35 + 0.45 * Math.sin(timeSec * 1.5 + emitter.phase * 6);
+        ctx.fillStyle = `rgba(234, 178, 76, ${(0.6 * pulse).toFixed(3)})`;
+        ctx.fillRect(ux - 1, uy - 21, 2, 2);
+        break;
+      }
+      case "failed": {
+        const t = (timeSec * 0.45 + emitter.phase) % 1;
+        const dy = Math.round(-6 - t * 6);
+        const alpha = Math.sin(t * Math.PI) * 0.45;
+        ctx.fillStyle = `rgba(176, 92, 78, ${alpha.toFixed(3)})`;
+        ctx.fillRect(ux + (emitter.phase > 0.5 ? 2 : -2), uy + dy, 2, 1);
+        break;
+      }
     }
   }
 

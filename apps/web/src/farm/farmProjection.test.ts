@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
-import { classifyThreadStage, projectFarmManor } from "./farmProjection";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { classifyThreadPlotState, projectFarmManor } from "./farmProjection";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const PROJ_A = ProjectId.make("proj-a");
 const PROJ_B = ProjectId.make("proj-b");
+const NOW = "2026-12-25T12:00:00.000Z";
 
 function makeProject(id: ProjectId, title: string): EnvironmentProject {
   return {
@@ -66,7 +68,8 @@ function makeThread(
     itemCount: 1,
     visibleItemCount: 1,
     createdAt: "2026-12-24T00:00:00.000Z",
-    updatedAt: "2026-12-24T01:00:00.000Z",
+    updatedAt: "2026-12-25T10:00:00.000Z",
+    lastVisitedAt: "2026-12-25T10:00:00.000Z",
     archivedAt: null,
     settledOverride: null,
     settledAt: null,
@@ -83,38 +86,329 @@ function makeThread(
   };
 }
 
-describe("farmProjection", () => {
-  it("prioritizes pending approvals and user input ahead of working and ripe stages", () => {
-    const approvalThread = makeThread("t-approval", PROJ_A, { hasPendingApprovals: true });
-    const workingThread = makeThread("t-working", PROJ_A, {
+describe("farmProjection Phase 1 canonical 17-state model", () => {
+  it("classifies all canonical T3 thread states accurately including unseen completion, limited, woke, and seen-failure demotion", () => {
+    const approval = makeThread("t-approval", PROJ_A, { hasPendingApprovals: true });
+    const action = makeThread("t-action", PROJ_A, {
+      hasPendingUserInput: true,
+      pendingBackgroundTasks: [{ taskId: "bg-1", kind: "background_task", needsUserAction: true }],
+    });
+    const input = makeThread("t-input", PROJ_A, { hasPendingUserInput: true });
+    const guestReq = makeThread("t-guest", PROJ_A, { pendingGuestMessageCount: 2 });
+    const plan = makeThread("t-plan", PROJ_A, { hasActionableProposedPlan: true });
+    const failedUnseen = makeThread("t-failed-unseen", PROJ_A, {
+      lastVisitedAt: "2026-12-25T09:00:00.000Z",
+      latestRun: {
+        runId: "r-fail" as never,
+        status: "failed",
+        requestedAt: "2026-12-25T09:30:00.000Z",
+        startedAt: "2026-12-25T09:30:00.000Z",
+        completedAt: "2026-12-25T10:00:00.000Z",
+      } as never,
       runtime: {
-        status: "running",
-        activeRunId: "run-1" as never,
+        status: "failed",
+        activeRunId: null,
+        providerInstanceId: "claude-default" as never,
+        providerName: "Claude",
+        lastError: "Exit code 1",
+        lastErrorClass: "provider_error",
+        updatedAt: "2026-12-25T10:00:00.000Z",
+      },
+    });
+    const failedAlreadySeen = makeThread("t-failed-seen", PROJ_A, {
+      lastVisitedAt: "2026-12-25T11:00:00.000Z",
+      latestRun: failedUnseen.latestRun,
+      runtime: failedUnseen.runtime,
+    });
+    const limited = makeThread("t-limited", PROJ_A, {
+      runtime: {
+        status: "failed",
+        activeRunId: null,
+        providerInstanceId: "claude-default" as never,
+        providerName: "Claude",
+        lastError: "Rate limited",
+        lastErrorClass: "usage_limit",
+        usageLimitResetAt: "2026-12-25T13:00:00.000Z",
+        updatedAt: "2026-12-25T10:00:00.000Z",
+      },
+    });
+    const preparing = makeThread("t-prep", PROJ_A, {
+      runtime: {
+        status: "preparing",
+        activeRunId: "r-prep" as never,
         providerInstanceId: "claude-default" as never,
         providerName: "Claude",
         lastError: null,
-        updatedAt: "2026-12-24T02:00:00.000Z",
+        updatedAt: "2026-12-25T11:55:00.000Z",
       },
     });
-    const settledThread = makeThread("t-settled", PROJ_A, {
-      settledAt: "2026-12-24T03:00:00.000Z",
+    const waiting = makeThread("t-wait", PROJ_A, {
+      blockedOnThreadWait: true,
+      runtime: {
+        status: "running",
+        activeRunId: "r-wait" as never,
+        providerInstanceId: "claude-default" as never,
+        providerName: "Claude",
+        lastError: null,
+        updatedAt: "2026-12-25T11:55:00.000Z",
+      },
+    });
+    const ripeUnseen = makeThread("t-ripe-unseen", PROJ_A, {
+      lastVisitedAt: "2026-12-25T09:00:00.000Z",
+      latestRun: {
+        runId: "r-ok" as never,
+        status: "completed",
+        requestedAt: "2026-12-25T09:30:00.000Z",
+        startedAt: "2026-12-25T09:30:00.000Z",
+        completedAt: "2026-12-25T11:30:00.000Z",
+      } as never,
+    });
+    const readyVisited = makeThread("t-ready", PROJ_A, {
+      lastVisitedAt: "2026-12-25T11:45:00.000Z",
+      latestRun: ripeUnseen.latestRun,
+    });
+    const snoozed = makeThread("t-snoozed", PROJ_A, {
+      snoozedAt: "2026-12-25T11:00:00.000Z",
+      snoozedUntil: "2026-12-25T15:00:00.000Z",
+    });
+    const woke = makeThread("t-woke", PROJ_A, {
+      lastVisitedAt: "2026-12-25T10:00:00.000Z",
+      snoozedAt: "2026-12-25T10:05:00.000Z",
+      snoozedUntil: "2026-12-25T11:30:00.000Z",
     });
 
-    expect(classifyThreadStage(approvalThread)).toEqual({
-      stage: "attention",
-      attentionCode: "approval",
-    });
-    expect(classifyThreadStage(workingThread)).toEqual({
-      stage: "working",
-      attentionCode: null,
-    });
-    expect(classifyThreadStage(settledThread)).toEqual({
-      stage: "settled",
-      attentionCode: null,
-    });
+    expect(classifyThreadPlotState(approval, { now: NOW }).stage).toBe("approval");
+    expect(classifyThreadPlotState(action, { now: NOW }).stage).toBe("action");
+    expect(classifyThreadPlotState(input, { now: NOW }).stage).toBe("input");
+    expect(classifyThreadPlotState(guestReq, { now: NOW }).stage).toBe("request");
+    expect(classifyThreadPlotState(plan, { now: NOW }).stage).toBe("plan");
+    expect(classifyThreadPlotState(failedUnseen, { now: NOW }).stage).toBe("failed");
+    expect(classifyThreadPlotState(failedAlreadySeen, { now: NOW }).stage).toBe("ready");
+    expect(classifyThreadPlotState(limited, { now: NOW }).stage).toBe("limited");
+    expect(classifyThreadPlotState(preparing, { now: NOW }).stage).toBe("preparing");
+    expect(classifyThreadPlotState(waiting, { now: NOW }).stage).toBe("waiting");
+    expect(classifyThreadPlotState(ripeUnseen, { now: NOW }).stage).toBe("ripe_unseen");
+    expect(classifyThreadPlotState(readyVisited, { now: NOW }).stage).toBe("ready");
+    expect(classifyThreadPlotState(snoozed, { now: NOW }).stage).toBe("snoozed");
+    expect(classifyThreadPlotState(woke, { now: NOW }).stage).toBe("woke");
   });
 
-  it("maps 30+ parallel tasks onto isometric anchors and assigns helpers to active plots", () => {
+  it("filters out subagents, side chats, archived threads, and delegated children, and respects showSnoozed", () => {
+    const projects = [makeProject(PROJ_A, "Alpha")];
+    const parent = makeThread("t-parent", PROJ_A, {
+      runningSubagentCount: 2,
+      runtime: {
+        status: "running",
+        activeRunId: "r-1" as never,
+        providerInstanceId: "claude-default" as never,
+        providerName: "Claude",
+        lastError: null,
+        updatedAt: NOW,
+      },
+    });
+    const subagent = makeThread("t-sub", PROJ_A, {
+      lineage: {
+        parentThreadId: parent.id,
+        relationshipToParent: "subagent",
+        rootThreadId: parent.id,
+      },
+    });
+    const sideChat = makeThread("t-side", PROJ_A, {
+      lineage: {
+        parentThreadId: parent.id,
+        relationshipToParent: "fork",
+        rootThreadId: parent.id,
+        sideChat: true,
+      },
+    });
+    const archived = makeThread("t-arch", PROJ_A, { archivedAt: NOW });
+    const delegated = makeThread("t-del", PROJ_A);
+    const snoozed = makeThread("t-snooze", PROJ_A, {
+      snoozedAt: "2026-12-25T11:00:00.000Z",
+      snoozedUntil: "2026-12-25T16:00:00.000Z",
+    });
+
+    const delegatedSet = new Set([
+      scopedThreadKey({ environmentId: ENV_LOCAL, threadId: delegated.id }),
+    ]);
+
+    const hiddenSnoozed = projectFarmManor({
+      projects,
+      threads: [parent, subagent, sideChat, archived, delegated, snoozed],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      zoomedProjectKey: null,
+      showSettled: false,
+      showSnoozed: false,
+      delegatedUnderParent: delegatedSet,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+
+    const threadPlots = hiddenSnoozed.plots.filter((p) => p.kind === "thread");
+    expect(threadPlots.map((p) => p.threadId)).toEqual([parent.id]);
+    expect(hiddenSnoozed.telemetry.snoozedCount).toBe(1);
+    expect(hiddenSnoozed.helpers.filter((h) => h.mode === "tending").length).toBe(1);
+    expect(hiddenSnoozed.helpers.filter((h) => h.mode === "subagent").length).toBe(2);
+
+    const shownSnoozed = projectFarmManor({
+      projects,
+      threads: [parent, snoozed],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      zoomedProjectKey: null,
+      showSettled: false,
+      showSnoozed: true,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+
+    expect(shownSnoozed.plots.filter((p) => p.kind === "thread").length).toBe(2);
+    expect(
+      shownSnoozed.plots.find((p) => p.kind === "thread" && p.threadId === snoozed.id)?.bedSprite,
+    ).toBe("bed_coldframe");
+  });
+
+  it("never hides a pinned failure inside a closed greenhouse and keeps limited crops un-wilted", () => {
+    const projects = [makeProject(PROJ_A, "Alpha")];
+    const pinnedFailed = makeThread("t-pin-fail", PROJ_A, {
+      pinnedAt: "2026-12-25T08:00:00.000Z",
+      lastVisitedAt: "2026-12-25T08:00:00.000Z",
+      latestRun: {
+        runId: "r-f" as never,
+        status: "failed",
+        requestedAt: "2026-12-25T09:00:00.000Z",
+        startedAt: "2026-12-25T09:00:00.000Z",
+        completedAt: "2026-12-25T09:05:00.000Z",
+      } as never,
+      runtime: {
+        status: "failed",
+        activeRunId: null,
+        providerInstanceId: "claude-default" as never,
+        providerName: "Claude",
+        lastError: "Crash",
+        lastErrorClass: "provider_error",
+        updatedAt: "2026-12-25T09:05:00.000Z",
+      },
+    });
+    const limited = makeThread("t-limit", PROJ_A, {
+      runtime: {
+        status: "failed",
+        activeRunId: null,
+        providerInstanceId: "claude-default" as never,
+        providerName: "Claude",
+        lastError: "Quota reached",
+        lastErrorClass: "usage_limit",
+        usageLimitResetAt: "2026-12-25T14:00:00.000Z",
+        updatedAt: "2026-12-25T10:00:00.000Z",
+      },
+    });
+
+    const projection = projectFarmManor({
+      projects,
+      threads: [pinnedFailed, limited],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      zoomedProjectKey: null,
+      showSettled: false,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+
+    const failPlot = projection.plots.find(
+      (p) => p.kind === "thread" && p.threadId === pinnedFailed.id,
+    );
+    const limitPlot = projection.plots.find(
+      (p) => p.kind === "thread" && p.threadId === limited.id,
+    );
+    expect(failPlot?.bedSprite).toBe("bed_tilled_dry");
+    expect(failPlot?.cropSprite).toBe("crop_wilted");
+    expect(failPlot?.isPinned).toBe(true);
+    expect(limitPlot?.stage).toBe("limited");
+    expect(limitPlot?.cropSprite).toBe("crop_growing");
+    expect(projection.attentionPlotKeys.length).toBe(2);
+  });
+
+  it("clusters ThreadGroup members adjacently and preserves unsent draft & PR health flags", () => {
+    const projects = [makeProject(PROJ_A, "Alpha"), makeProject(PROJ_B, "Beta")];
+    const groupA = {
+      id: "grp-1" as never,
+      name: "Release",
+      icon: { kind: "lucide" as const, name: "rocket" as const, color: "emerald" as const },
+    };
+    const t1 = makeThread("t-1", PROJ_A, {
+      group: groupA,
+      updatedAt: "2026-12-25T11:50:00.000Z",
+      itemCount: 4,
+    });
+    const t2 = makeThread("t-2", PROJ_B, {
+      updatedAt: "2026-12-25T11:40:00.000Z",
+      itemCount: 4,
+    });
+    const t3 = makeThread("t-3", PROJ_A, {
+      group: groupA,
+      updatedAt: "2026-12-25T11:10:00.000Z",
+      itemCount: 4,
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "org/repo",
+          number: 42,
+          url: "https://github.com/org/repo/pull/42",
+          source: "created",
+          linkedAt: NOW,
+          snapshot: {
+            state: "open",
+            isDraft: false,
+            title: "Fix",
+            baseBranch: "main",
+            headBranch: "fix",
+            headSha: "abc",
+            checksState: "failing",
+            reviewDecision: null,
+            mergeability: "mergeable",
+            updatedAt: NOW,
+          },
+          stack: null,
+        } as never,
+      ],
+    });
+
+    const draftKey = scopedThreadKey({ environmentId: ENV_LOCAL, threadId: t2.id });
+    const projection = projectFarmManor({
+      projects,
+      threads: [t1, t2, t3],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      zoomedProjectKey: null,
+      showSettled: false,
+      unsentDraftKeys: new Set([draftKey]),
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+
+    const ids = projection.plots.filter((p) => p.kind === "thread").map((p) => p.threadId);
+    expect(ids).toEqual([t1.id, t3.id, t2.id]);
+    const t3Plot = projection.plots.find((p) => p.kind === "thread" && p.threadId === t3.id);
+    const t2Plot = projection.plots.find((p) => p.kind === "thread" && p.threadId === t2.id);
+    expect(t3Plot?.groupColor).toBe("emerald");
+    expect(t3Plot?.prHealth).toBe("failing");
+    expect(t2Plot?.hasUnsentDraft).toBe(true);
+  });
+
+  it("maps 30+ parallel tasks onto isometric slots and aggregates Projects by strict stage precedence", () => {
     const projects = [makeProject(PROJ_A, "Alpha"), makeProject(PROJ_B, "Beta")];
     const threads: EnvironmentThreadShell[] = [];
     for (let i = 0; i < 32; i += 1) {
@@ -130,14 +424,14 @@ describe("farmProjection", () => {
                   providerInstanceId: "claude-default" as never,
                   providerName: "Claude",
                   lastError: null,
-                  updatedAt: "2026-12-24T02:00:00.000Z",
+                  updatedAt: NOW,
                 }
               : null,
         }),
       );
     }
 
-    const projection = projectFarmManor({
+    const threadProjection = projectFarmManor({
       projects,
       threads,
       environments: [],
@@ -145,42 +439,39 @@ describe("farmProjection", () => {
       granularity: "threads",
       zoomedProjectKey: null,
       showSettled: true,
+      now: NOW,
       pullRequestsSupported: true,
       workflowsEnabled: true,
       hasMcpFailures: false,
     });
 
-    expect(projection.resolvedMode).toBe("threads");
-    expect(projection.plots.length).toBe(32);
-    expect(projection.telemetry.workingCount).toBe(3);
-    expect(projection.helpers.filter((h) => h.mode === "tending").length).toBe(3);
-    expect(projection.plots[0]?.bedSprite).toBe("bed_worktree");
-    expect(projection.plots[30]?.anchor.row).toBeGreaterThanOrEqual(5);
-  });
+    expect(threadProjection.resolvedMode).toBe("threads");
+    expect(threadProjection.plots.length).toBe(32);
+    expect(threadProjection.telemetry.workingCount).toBe(3);
+    expect(threadProjection.helpers.filter((h) => h.mode === "tending").length).toBe(3);
+    expect(threadProjection.plots[0]?.bedSprite).toBe("bed_worktree");
+    expect(threadProjection.plots[30]?.anchor.row).toBeGreaterThanOrEqual(5);
 
-  it("switches to project aggregation when granularity is projects and supports L2 zoom", () => {
-    const projects = [makeProject(PROJ_A, "Alpha"), makeProject(PROJ_B, "Beta")];
-    const threads = [
-      makeThread("t-1", PROJ_A, { hasPendingUserInput: true }),
-      makeThread("t-2", PROJ_B, { itemCount: 5 }),
-    ];
-
-    const overview = projectFarmManor({
+    const projectOverview = projectFarmManor({
       projects,
-      threads,
+      threads: [
+        makeThread("p-1", PROJ_A, { hasPendingUserInput: true }),
+        makeThread("p-2", PROJ_B, { itemCount: 5 }),
+      ],
       environments: [],
       environmentFilter: "all",
       granularity: "projects",
       zoomedProjectKey: null,
       showSettled: false,
+      now: NOW,
       pullRequestsSupported: true,
       workflowsEnabled: false,
       hasMcpFailures: true,
     });
 
-    expect(overview.resolvedMode).toBe("projects");
-    expect(overview.plots.filter((p) => p.kind === "project").length).toBe(2);
-    expect(overview.plots[0]?.stage).toBe("attention");
-    expect(overview.buildings.find((b) => b.id === "tool-shed")?.statusTone).toBe("warning");
+    expect(projectOverview.resolvedMode).toBe("projects");
+    expect(projectOverview.plots.filter((p) => p.kind === "project").length).toBe(2);
+    expect(projectOverview.plots[0]?.stage).toBe("input");
+    expect(projectOverview.buildings.find((b) => b.id === "tool-shed")?.statusTone).toBe("warning");
   });
 });

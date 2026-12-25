@@ -72,15 +72,23 @@ export function FarmMinimap({
       const px = Math.round(plot.anchor.u * sx);
       const py = Math.round(plot.anchor.v * sy);
       ctx.fillStyle =
-        plot.stage === "attention"
+        plot.stage === "approval" ||
+        plot.stage === "action" ||
+        plot.stage === "input" ||
+        plot.stage === "request" ||
+        plot.stage === "plan"
           ? "#d48434"
-          : plot.stage === "wilted"
+          : plot.stage === "failed"
             ? "#b8443c"
-            : plot.stage === "working"
-              ? "#4fa8ba"
-              : plot.stage === "ripe"
-                ? "#e4c254"
-                : "#dcd6be";
+            : plot.stage === "limited"
+              ? "#cfa03c"
+              : plot.stage === "working" || plot.stage === "preparing" || plot.stage === "waiting"
+                ? "#4fa8ba"
+                : plot.stage === "ripe_unseen" || plot.stage === "woke"
+                  ? "#e4c254"
+                  : plot.stage === "snoozed" || plot.stage === "settled" || plot.stage === "offline"
+                    ? "#949a8e"
+                    : "#dcd6be";
       ctx.fillRect(px - 2, py - 1, 4, 3);
       if (plot.key === selectedPlotKey) {
         ctx.strokeStyle = "#fffaf0";

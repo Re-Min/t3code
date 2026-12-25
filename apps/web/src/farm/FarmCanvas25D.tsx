@@ -1,3 +1,5 @@
+import { snoozeWakeLabel } from "@t3tools/client-runtime/state/thread-settled";
+import type { ProjectIconColor } from "@t3tools/contracts/project";
 import { useGT } from "gt-react";
 import { useEffect, useRef } from "react";
 import { observeResize } from "~/lib/observeResize";
@@ -13,8 +15,18 @@ import {
   type FarmHelperSpriteKey,
   type FarmTreeSpecies,
 } from "./farmSceneMeta";
-import type { FarmBuildingTelemetry, FarmHelperActor, FarmPlotItem } from "./farmProjection";
-import { drawFarmForegroundVfx, drawFarmWaterVfx, type FarmVfxPlotEmitter } from "./farmVfx";
+import type {
+  FarmBuildingTelemetry,
+  FarmHelperActor,
+  FarmPlotItem,
+  FarmPlotPrHealth,
+} from "./farmProjection";
+import {
+  drawFarmForegroundVfx,
+  drawFarmWaterVfx,
+  type FarmVfxEmitterKind,
+  type FarmVfxPlotEmitter,
+} from "./farmVfx";
 
 export interface FarmCameraSnapshot {
   readonly viewLeft: number;
@@ -44,15 +56,113 @@ interface FarmCanvas25DProps {
   readonly helpers: ReadonlyArray<FarmHelperActor>;
   readonly activeWorkCount: number;
   readonly selectedPlotKey: string | null;
+  readonly selectedPreparingStages?: number | null;
   readonly hoveredBuildingId: FarmBuildingId | null;
   readonly buildingLabels: Readonly<Record<FarmBuildingId, string>>;
   readonly emptyPlotLabel: string;
+  readonly broadcastMode: boolean;
+  readonly nowIso: string;
   readonly cameraHandleRef: React.MutableRefObject<FarmCameraHandle | null>;
   readonly onSelectPlot: (plot: FarmPlotItem | null) => void;
   readonly onActivatePlot: (plot: FarmPlotItem) => void;
+  readonly onContextMenuPlot?: (plot: FarmPlotItem, position: { x: number; y: number }) => void;
   readonly onSelectBuilding: (buildingId: FarmBuildingId) => void;
   readonly onHoverBuilding: (buildingId: FarmBuildingId | null) => void;
   readonly onCameraChange?: (snapshot: FarmCameraSnapshot) => void;
+}
+
+// Mirrors `hooks/useBroadcastMode.ts` sensitive pattern so Canvas 2D labels never leak
+// credentials, emails, IPs, or amounts when Broadcast Mode is active.
+const BROADCAST_SENSITIVE = new RegExp(
+  [
+    /[\w.+%-]{1,64}@[\w.-]+\.[a-z]{2,}/,
+    /\b(?:\d{1,3}\.){3}\d{1,3}\b/,
+    /(?:[\da-f]{0,4}:){3,7}[\da-f]{0,4}|[\da-f]{0,4}::[\da-f]{1,4}\b/,
+    /\b(?:sk[-_]|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AIza|AKIA|npm_|hf_)[\w-]{8,}/,
+    /\b(?:bearer\s+|[\w-]{0,64}(?:api[_-]?key|token|password|secret)\b["']?\s*[:=]\s*["']?)[\w.+/%=~-]{6,}/,
+    /(?:US\$|[$€£])\s?\d[\d,.\u00a0\u202f]*|\b\d[\d,.\u00a0\u202f]{0,32}\s?(?:US\$|\$US\b|[$€£]|USD\b)/,
+  ]
+    .map((pattern) => pattern.source)
+    .join("|"),
+  "gi",
+);
+
+function sanitizeCanvasText(text: string, broadcastMode: boolean): string {
+  if (!broadcastMode || !text) return text;
+  return text.replace(BROADCAST_SENSITIVE, "••••");
+}
+
+function formatCompactResetCountdown(resetAt: string | null, nowIso: string): string | null {
+  if (!resetAt) return null;
+  const resetMs = Date.parse(resetAt);
+  const nowMs = Date.parse(nowIso);
+  if (!Number.isFinite(resetMs) || !Number.isFinite(nowMs)) return null;
+  const diffMin = Math.ceil((resetMs - nowMs) / 60_000);
+  if (diffMin <= 0) return "now";
+  if (diffMin < 60) return `${diffMin}m`;
+  const hours = Math.ceil(diffMin / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.ceil(hours / 24)}d`;
+}
+
+const GROUP_COLOR_HEX: Record<ProjectIconColor, string> = {
+  gray: "#9a9488",
+  red: "#c45c54",
+  orange: "#cf7d42",
+  amber: "#cfa042",
+  yellow: "#d6be56",
+  lime: "#8ca84c",
+  green: "#5c9456",
+  emerald: "#4c9674",
+  teal: "#488e8c",
+  cyan: "#4c98ad",
+  sky: "#5692bc",
+  blue: "#567eb8",
+  indigo: "#6c72b4",
+  violet: "#886eb4",
+  purple: "#9868ad",
+  fuchsia: "#ad689c",
+  pink: "#bd6e8c",
+  rose: "#c46672",
+};
+
+function prHealthHex(health: Exclude<FarmPlotPrHealth, null>): string {
+  switch (health) {
+    case "failing":
+      return "#c84840";
+    case "conflicting":
+      return "#d48032";
+    case "approved":
+      return "#5c9e54";
+    case "pending":
+      return "#589ec2";
+    case "open":
+      return "#86a8b8";
+  }
+}
+
+function resolvePlotVfxKind(stage: FarmPlotItem["stage"]): FarmVfxEmitterKind | null {
+  switch (stage) {
+    case "approval":
+    case "action":
+    case "input":
+    case "request":
+    case "plan":
+    case "failed":
+    case "limited":
+    case "preparing":
+    case "working":
+    case "waiting":
+    case "woke":
+    case "ripe_unseen":
+      return stage;
+    case "offline":
+    case "ready":
+    case "sprout":
+    case "snoozed":
+    case "settled":
+      return null;
+  }
 }
 
 function loadImage(src: string, onLoad: (image: HTMLImageElement) => void): void {
@@ -287,18 +397,205 @@ function computePatrolPosition(
   };
 }
 
+/** Draws up to 4 corner pixel markers (pin, PR health, unsent draft, group peg) on a bed. */
+function drawPlotGroundMarkers(ctx: CanvasRenderingContext2D, plot: FarmPlotItem): void {
+  if (plot.kind === "empty") return;
+  const ux = Math.round(plot.anchor.u);
+  const uy = Math.round(plot.anchor.v);
+
+  if (plot.isPinned) {
+    const px = ux - 14;
+    const py = uy - 9;
+    ctx.fillStyle = "#241d22";
+    ctx.fillRect(px, py, 4, 5);
+    ctx.fillStyle = "#e0b85c";
+    ctx.fillRect(px + 1, py + 1, 2, 2);
+    ctx.fillStyle = "#946f2c";
+    ctx.fillRect(px + 1, py + 3, 2, 1);
+  }
+
+  if (plot.prHealth !== null) {
+    const px = ux + 10;
+    const py = uy - 9;
+    ctx.fillStyle = "#241d22";
+    ctx.fillRect(px, py, 5, 5);
+    ctx.fillStyle = prHealthHex(plot.prHealth);
+    ctx.fillRect(px + 1, py + 1, 3, 3);
+  }
+
+  if (plot.hasUnsentDraft) {
+    const px = ux + 10;
+    const py = uy + 1;
+    ctx.fillStyle = "#241d22";
+    ctx.fillRect(px, py, 5, 5);
+    ctx.fillStyle = "#f2ebd8";
+    ctx.fillRect(px + 1, py + 1, 3, 3);
+    ctx.fillStyle = "#8a7860";
+    ctx.fillRect(px + 1, py + 2, 2, 1);
+  }
+
+  if (plot.groupColor !== null) {
+    const px = ux - 3;
+    const py = uy + 8;
+    ctx.fillStyle = "#241d22";
+    ctx.fillRect(px, py, 7, 3);
+    ctx.fillStyle = GROUP_COLOR_HEX[plot.groupColor];
+    ctx.fillRect(px + 1, py + 1, 5, 1);
+  }
+}
+
+interface FarmBeaconLabels {
+  readonly action: string;
+  readonly key: string;
+  readonly guest: string;
+  readonly plan: string;
+  readonly error: string;
+  readonly limit: string;
+  readonly offline: string;
+  readonly stop: string;
+  readonly prWait: string;
+  readonly wait: string;
+  readonly woke: string;
+}
+
+function resolvePlotOverheadBeacon(
+  plot: FarmPlotItem,
+  timeSec: number,
+  nowIso: string,
+  labels: FarmBeaconLabels,
+): {
+  readonly text: string;
+  readonly count?: number;
+  readonly tone: "timber" | "warning" | "error" | "info" | "success";
+  readonly bob: number;
+  readonly pointer?: boolean;
+} | null {
+  if (plot.kind === "empty") return null;
+
+  const urgentBob = Math.sin(timeSec * 4.4 + plot.slotIndex) * 2.2;
+
+  switch (plot.stage) {
+    case "approval":
+      return {
+        text: plot.isSubagentRequest ? "!+" : "!",
+        tone: "warning",
+        bob: urgentBob,
+        pointer: true,
+      };
+    case "action":
+      return {
+        text: labels.action,
+        tone: "warning",
+        bob: urgentBob,
+        pointer: true,
+      };
+    case "input":
+      return {
+        text: plot.isUserOnlyRequest ? labels.key : "?",
+        tone: "info",
+        bob: urgentBob,
+        pointer: true,
+      };
+    case "request":
+      return {
+        text: labels.guest,
+        count: plot.pendingGuestMessageCount,
+        tone: "warning",
+        bob: urgentBob,
+        pointer: true,
+      };
+    case "plan":
+      return {
+        text: labels.plan,
+        tone: "success",
+        bob: 0,
+        pointer: true,
+      };
+    case "failed":
+      return {
+        text: labels.error,
+        tone: "error",
+        bob: 0,
+        pointer: true,
+      };
+    case "limited": {
+      const countdown = formatCompactResetCountdown(plot.usageLimitResetAt, nowIso);
+      const prefix = plot.isAutoResumingLimit ? "↻" : "";
+      return {
+        text: countdown ? `${prefix}${countdown}` : labels.limit,
+        tone: "warning",
+        bob: 0,
+        pointer: true,
+      };
+    }
+    case "offline":
+      return {
+        text: labels.offline,
+        tone: "timber",
+        bob: 0,
+      };
+    case "preparing":
+      // Rendered directly in logical space as the crisp 6-segment progress bar.
+      return null;
+    case "working": {
+      if (plot.isStopRequested) {
+        return { text: labels.stop, tone: "warning", bob: 0 };
+      }
+      if (plot.runningSubagentCount > 0) {
+        return { text: `+${plot.runningSubagentCount}`, tone: "info", bob: 0 };
+      }
+      const dots = Math.floor(timeSec * 3 + plot.slotIndex) % 3;
+      return {
+        text: dots === 0 ? "•" : dots === 1 ? "••" : "•••",
+        tone: "info",
+        bob: 0,
+      };
+    }
+    case "waiting":
+      return {
+        text: plot.isWatchingPr ? labels.prWait : labels.wait,
+        tone: "timber",
+        bob: 0,
+      };
+    case "woke":
+      return {
+        text: labels.woke,
+        tone: "warning",
+        bob: 0,
+        pointer: true,
+      };
+    case "ripe_unseen":
+    case "ready":
+    case "sprout":
+    case "snoozed":
+    case "settled":
+      if (plot.kind === "project" && plot.threadCount > 1) {
+        return {
+          text: `${plot.threadCount}`,
+          tone: "timber",
+          bob: 0,
+        };
+      }
+      return null;
+  }
+}
+
 export function FarmCanvas25D({
   plots,
   buildings,
   helpers,
   activeWorkCount,
   selectedPlotKey,
+  selectedPreparingStages,
   hoveredBuildingId,
   buildingLabels,
   emptyPlotLabel,
+  broadcastMode,
+  nowIso,
   cameraHandleRef,
   onSelectPlot,
   onActivatePlot,
+  onContextMenuPlot,
   onSelectBuilding,
   onHoverBuilding,
   onCameraChange,
@@ -307,17 +604,36 @@ export function FarmCanvas25D({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
+  const beaconLabels: FarmBeaconLabels = {
+    action: gt`Act`,
+    key: gt`Key`,
+    guest: gt`Guest`,
+    plan: gt`Plan`,
+    error: gt`Err`,
+    limit: gt`Limit`,
+    offline: gt`Off`,
+    stop: gt`Stop`,
+    prWait: gt`PR…`,
+    wait: gt`Wait`,
+    woke: gt`Woke`,
+  };
+
   const propsRef = useRef({
     plots,
     buildings,
     helpers,
     activeWorkCount,
     selectedPlotKey,
+    selectedPreparingStages,
     hoveredBuildingId,
     buildingLabels,
+    beaconLabels,
     emptyPlotLabel,
+    broadcastMode,
+    nowIso,
     onSelectPlot,
     onActivatePlot,
+    onContextMenuPlot,
     onSelectBuilding,
     onHoverBuilding,
     onCameraChange,
@@ -330,18 +646,23 @@ export function FarmCanvas25D({
       helpers,
       activeWorkCount,
       selectedPlotKey,
+      selectedPreparingStages,
       hoveredBuildingId,
       buildingLabels,
+      beaconLabels,
       emptyPlotLabel,
+      broadcastMode,
+      nowIso,
       onSelectPlot,
       onActivatePlot,
+      onContextMenuPlot,
       onSelectBuilding,
       onHoverBuilding,
       onCameraChange,
     };
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- manages 2D canvas RAF loop, pointer/wheel listeners, and ResizeObserver
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- manages 2D canvas RAF loop, pointer/wheel/contextmenu listeners, and ResizeObserver
   useEffect(() => {
     const container = containerRef.current;
     const canvas = canvasRef.current;
@@ -416,7 +737,6 @@ export function FarmCanvas25D({
       lastClickPlotKey: null as string | null,
     };
 
-    // Fit full 640x360 manor by default so all 4 buildings and all 30 plot slots stay visible.
     const computeBaseScale = (w: number, h: number) =>
       Math.min(w / FARM_LOGICAL_WIDTH, h / FARM_LOGICAL_HEIGHT);
 
@@ -592,6 +912,15 @@ export function FarmCanvas25D({
       }
     };
 
+    const handleContextMenu = (event: MouseEvent) => {
+      const { u, v } = screenToLogical(event.clientX, event.clientY);
+      const hit = hitTest(u, v);
+      if (hit?.kind !== "plot" || hit.plot.kind === "empty") return;
+      event.preventDefault();
+      propsRef.current.onSelectPlot(hit.plot);
+      propsRef.current.onContextMenuPlot?.(hit.plot, { x: event.clientX, y: event.clientY });
+    };
+
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
       const before = screenToLogical(event.clientX, event.clientY);
@@ -609,6 +938,7 @@ export function FarmCanvas25D({
     canvas.addEventListener("pointerdown", handlePointerDown);
     canvas.addEventListener("pointermove", handlePointerMove);
     canvas.addEventListener("pointerup", handlePointerUp);
+    canvas.addEventListener("contextmenu", handleContextMenu);
     canvas.addEventListener("wheel", handleWheel, { passive: false });
 
     let lastCameraReport = 0;
@@ -653,7 +983,6 @@ export function FarmCanvas25D({
       // 1. Studio nb3 V6.2 2:1 isometric master world
       if (assets.master) {
         ctx.drawImage(assets.master, 0, 0, FARM_LOGICAL_WIDTH, FARM_LOGICAL_HEIGHT);
-        // Softly feather top and bottom logical borders into the outer meadow canvas
         const topGrad = ctx.createLinearGradient(0, 0, 0, 18);
         topGrad.addColorStop(0, "rgba(123, 129, 62, 0.92)");
         topGrad.addColorStop(1, "rgba(123, 129, 62, 0)");
@@ -686,14 +1015,20 @@ export function FarmCanvas25D({
 
       for (const plot of current.plots) {
         const isHovered = plot.key === pointer.hoveredPlotKey;
+        const isSelected = plot.key === current.selectedPlotKey;
 
         if (plot.kind !== "empty") {
-          if (plot.stage === "working" || plot.stage === "ripe" || plot.stage === "attention") {
+          const vfxKind = resolvePlotVfxKind(plot.stage);
+          if (vfxKind !== null) {
             vfxEmitters.push({
               u: plot.anchor.u,
               v: plot.anchor.v,
-              kind: plot.stage,
+              kind: vfxKind,
               phase: (plot.slotIndex * 0.17) % 1,
+              progressStages:
+                vfxKind === "preparing" && isSelected
+                  ? (current.selectedPreparingStages ?? null)
+                  : null,
             });
           }
         }
@@ -703,11 +1038,13 @@ export function FarmCanvas25D({
           draw: () => {
             const bedImg = assets.beds[plot.bedSprite];
             const bedScale = 0.68;
+            const plotAlpha = plot.stage === "offline" ? 0.72 : 1;
+
             if (bedImg) {
               const bw = Math.round(bedImg.width * bedScale);
               const bh = Math.round(bedImg.height * bedScale);
               ctx.save();
-              if (plot.kind === "empty") ctx.globalAlpha = isHovered ? 0.92 : 0.6;
+              ctx.globalAlpha = plot.kind === "empty" ? (isHovered ? 0.92 : 0.6) : plotAlpha;
               ctx.drawImage(
                 bedImg,
                 Math.round(plot.anchor.u - bw / 2),
@@ -743,9 +1080,13 @@ export function FarmCanvas25D({
                 const sway =
                   plot.stage === "working"
                     ? Math.round(Math.sin(timeSec * 3.8 + plot.slotIndex) * 0.8)
-                    : plot.stage === "ripe"
-                      ? Math.round(Math.sin(timeSec * 1.6 + plot.slotIndex * 0.9) * 0.5)
-                      : 0;
+                    : plot.stage === "preparing"
+                      ? Math.round(Math.sin(timeSec * 5.0 + plot.slotIndex) * 0.5)
+                      : plot.stage === "ripe_unseen"
+                        ? Math.round(Math.sin(timeSec * 1.6 + plot.slotIndex * 0.9) * 0.5)
+                        : 0;
+                ctx.save();
+                ctx.globalAlpha = plotAlpha;
                 ctx.drawImage(
                   cropImg,
                   Math.round(plot.anchor.u - cw / 2 + sway),
@@ -753,27 +1094,49 @@ export function FarmCanvas25D({
                   cw,
                   ch,
                 );
+                ctx.restore();
               }
             }
+
+            drawPlotGroundMarkers(ctx, plot);
           },
         });
       }
 
-      // Authentic CC0 nb3 helpers & pets
+      // Authentic CC0 nb3 helpers & pets with distinct real-state postures
       for (const helper of current.helpers) {
         let hx = helper.anchorU;
         let hy = helper.anchorV;
         let facingLeft = false;
         let hop = 0;
 
-        if (helper.mode === "patrol") {
-          const pos = computePatrolPosition(helper.patrolOffset, timeSec);
-          hx = pos.u;
-          hy = pos.v;
-          facingLeft = pos.facingLeft;
-          hop = Math.abs(Math.sin(timeSec * 5.2 + helper.patrolOffset * 10)) * 1.4;
-        } else {
-          hop = Math.abs(Math.sin(timeSec * 3.8 + helper.patrolOffset * 8)) * 1.0;
+        switch (helper.mode) {
+          case "patrol": {
+            const pos = computePatrolPosition(helper.patrolOffset, timeSec);
+            hx = pos.u;
+            hy = pos.v;
+            facingLeft = pos.facingLeft;
+            hop = Math.abs(Math.sin(timeSec * 5.2 + helper.patrolOffset * 10)) * 1.4;
+            break;
+          }
+          case "tending":
+            hop = Math.abs(Math.sin(timeSec * 3.8 + helper.patrolOffset * 8)) * 1.0;
+            break;
+          case "preparing":
+            hop = Math.abs(Math.sin(timeSec * 5.2 + helper.patrolOffset * 8)) * 1.2;
+            break;
+          case "subagent":
+            facingLeft = true;
+            hop = Math.abs(Math.sin(timeSec * 4.4 + helper.patrolOffset * 9)) * 1.1;
+            break;
+          case "waiting_user":
+            // Stationary posture looking toward user/bed so blocked plots feel visibly paused.
+            hop = 0;
+            break;
+          case "watching":
+            facingLeft = true;
+            hop = 0;
+            break;
         }
 
         drawables.push({
@@ -907,64 +1270,44 @@ export function FarmCanvas25D({
         );
       }
 
-      // Plot status beacons and diegetic parchment hover/selection nameplates
+      // Plot priority beacons & hover/selected/zoomed diegetic nameplates
       for (const plot of current.plots) {
         const isSelected = plot.key === current.selectedPlotKey;
         const isHovered = plot.key === pointer.hoveredPlotKey;
         const topPos = logicalToScreen(plot.anchor.u, plot.anchor.v - 20, scale);
+        const beacon = resolvePlotOverheadBeacon(
+          plot,
+          timeSec,
+          current.nowIso,
+          current.beaconLabels,
+        );
 
-        if (plot.kind !== "empty") {
-          if (plot.attentionCode !== null) {
-            const bob = Math.sin(timeSec * 4.5 + plot.slotIndex) * 2.5;
-            const symbol =
-              plot.attentionCode === "approval"
-                ? "!"
-                : plot.attentionCode === "input"
-                  ? "?"
-                  : plot.attentionCode === "plan"
-                    ? "Plan"
-                    : "Error";
-            drawManorSignboard(ctx, topPos.sx, topPos.sy - 4 + bob, symbol, {
-              tone: plot.attentionCode === "error" ? "error" : "warning",
-              compact: true,
-              pointer: true,
-            });
-          } else if (plot.stage === "working") {
-            const dots = Math.floor(timeSec * 3 + plot.slotIndex) % 3;
-            const text =
-              plot.runningSubagentCount > 0
-                ? `+${plot.runningSubagentCount}`
-                : dots === 0
-                  ? "•"
-                  : dots === 1
-                    ? "••"
-                    : "•••";
-            drawManorSignboard(ctx, topPos.sx, topPos.sy - 2, text, {
-              tone: "info",
-              compact: true,
-            });
-          } else if (plot.hasPullRequest) {
-            drawManorSignboard(ctx, topPos.sx, topPos.sy - 2, "PR", {
-              tone: "success",
-              compact: true,
-            });
-          } else if (plot.kind === "project" && plot.threadCount > 1) {
-            drawManorSignboard(ctx, topPos.sx, topPos.sy - 2, `${plot.threadCount}`, {
-              tone: "timber",
-              compact: true,
-            });
-          }
+        if (beacon !== null) {
+          drawManorSignboard(ctx, topPos.sx, topPos.sy - 3 + beacon.bob, beacon.text, {
+            ...(beacon.count !== undefined ? { count: beacon.count } : {}),
+            tone: beacon.tone,
+            compact: true,
+            ...(beacon.pointer ? { pointer: true } : {}),
+          });
         }
 
         if (isHovered || isSelected || camera.zoom >= 1.9) {
           const captionPos = logicalToScreen(plot.anchor.u, plot.anchor.v - 19, scale);
-          const caption =
-            plot.kind === "empty" ? current.emptyPlotLabel : truncateLabel(plot.label, 20);
+          let rawCaption =
+            plot.kind === "empty"
+              ? current.emptyPlotLabel
+              : sanitizeCanvasText(plot.label, current.broadcastMode);
+          if (plot.kind !== "empty" && plot.stage === "snoozed" && plot.snoozedUntil) {
+            const wake = snoozeWakeLabel(plot.snoozedUntil, { now: current.nowIso });
+            rawCaption = `${truncateLabel(rawCaption, 14)} · ${wake}`;
+          } else {
+            rawCaption = truncateLabel(rawCaption, 20);
+          }
           drawManorSignboard(
             ctx,
             captionPos.sx,
-            captionPos.sy - (plot.attentionCode ? 22 : 3),
-            caption,
+            captionPos.sy - (beacon !== null ? 22 : 3),
+            rawCaption,
             {
               tone: "timber",
               active: isSelected || isHovered,
@@ -986,6 +1329,7 @@ export function FarmCanvas25D({
       canvas.removeEventListener("pointerdown", handlePointerDown);
       canvas.removeEventListener("pointermove", handlePointerMove);
       canvas.removeEventListener("pointerup", handlePointerUp);
+      canvas.removeEventListener("contextmenu", handleContextMenu);
       canvas.removeEventListener("wheel", handleWheel);
       cameraHandleRef.current = null;
     };

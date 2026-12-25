@@ -5206,6 +5206,10 @@ export function useThreadHasUnsentDraft(threadRef: ScopedThreadRef | null): bool
   return useUnsentDraftKeysStore((state) => (key === null ? false : state.keys.has(key)));
 }
 
+export function useUnsentDraftKeys(): ReadonlySet<string> {
+  return useUnsentDraftKeysStore((state) => state.keys);
+}
+
 export function useComposerDraftModelState(
   threadRef: ComposerThreadTarget,
 ): ComposerDraftModelState {

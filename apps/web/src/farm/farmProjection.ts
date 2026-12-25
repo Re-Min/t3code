@@ -1,10 +1,22 @@
 import { scopedProjectKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
-  threadRuntimeIsActive,
+  resolveThreadWorkingStartedAt,
   type EnvironmentProject,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
+import { adjacentGroupMembers } from "@t3tools/client-runtime/state/thread-groups";
+import {
+  effectiveSnoozed,
+  isThreadWokeUnseen,
+  threadWokeAt,
+} from "@t3tools/client-runtime/state/thread-settled";
+import {
+  hasUnseenCompletion,
+  resolveThreadListRowStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
+import type { ProjectIconColor } from "@t3tools/contracts/project";
 import type { EnvironmentPresentation } from "../state/environments";
 import {
   FARM_BUILDINGS,
@@ -18,7 +30,47 @@ import {
 } from "./farmSceneMeta";
 
 export type FarmGranularity = "auto" | "projects" | "threads";
-export type FarmPlotStage = "attention" | "working" | "wilted" | "ripe" | "sprout" | "settled";
+
+/**
+ * Canonical 17-state plot model built directly on T3's official 13-state
+ * `resolveThreadListRowStatus` plus `plan`, `woke`, `ripe_unseen`, `sprout`, `snoozed`, `settled`.
+ */
+export type FarmPlotStage =
+  | "approval"
+  | "action"
+  | "input"
+  | "request"
+  | "plan"
+  | "failed"
+  | "limited"
+  | "offline"
+  | "preparing"
+  | "working"
+  | "waiting"
+  | "woke"
+  | "ripe_unseen"
+  | "ready"
+  | "sprout"
+  | "snoozed"
+  | "settled";
+
+export type FarmPlotPrHealth = "failing" | "conflicting" | "approved" | "pending" | "open" | null;
+
+export interface ClassifiedThreadPlotState {
+  readonly stage: FarmPlotStage;
+  readonly isSubagentRequest: boolean;
+  readonly isUserOnlyRequest: boolean;
+  readonly isStopRequested: boolean;
+  readonly isWatchingPr: boolean;
+  readonly isAutoResumingLimit: boolean;
+  readonly hasUnseenCompletion: boolean;
+  readonly wokeAt: string | null;
+  readonly isWokeUnseen: boolean;
+  readonly isSnoozed: boolean;
+  readonly prHealth: FarmPlotPrHealth;
+  readonly pullRequestCount: number;
+  readonly workingStartedAt: string | null;
+}
 
 export interface FarmPlotBase {
   readonly key: string;
@@ -31,12 +83,25 @@ export interface FarmPlotBase {
   readonly stage: FarmPlotStage;
   readonly bedSprite: FarmBedSpriteKey;
   readonly cropSprite: FarmCropSpriteKey | null;
-  readonly attentionCode: "approval" | "input" | "plan" | "error" | null;
   readonly isWorktree: boolean;
   readonly isPinned: boolean;
   readonly isSnoozed: boolean;
+  readonly snoozedUntil: string | null;
+  readonly hasUnsentDraft: boolean;
+  readonly groupName: string | null;
+  readonly groupColor: ProjectIconColor | null;
   readonly hasPullRequest: boolean;
+  readonly pullRequestCount: number;
+  readonly prHealth: FarmPlotPrHealth;
+  readonly isWatchingPr: boolean;
+  readonly isSubagentRequest: boolean;
+  readonly isUserOnlyRequest: boolean;
+  readonly isStopRequested: boolean;
+  readonly pendingGuestMessageCount: number;
+  readonly usageLimitResetAt: string | null;
+  readonly isAutoResumingLimit: boolean;
   readonly runningSubagentCount: number;
+  readonly workingStartedAt: string | null;
   readonly updatedAt: string | null;
 }
 
@@ -49,7 +114,8 @@ export interface FarmThreadPlot extends FarmPlotBase {
   readonly branch: string | null;
   readonly worktreePath: string | null;
   readonly modelLabel: string | null;
-  readonly pullRequestCount: number;
+  readonly hasUnseenCompletion: boolean;
+  readonly isWokeUnseen: boolean;
   readonly thread: EnvironmentThreadShell;
 }
 
@@ -61,11 +127,16 @@ export interface FarmProjectPlot extends FarmPlotBase {
   readonly threadCount: number;
   readonly workingCount: number;
   readonly attentionCount: number;
-  readonly ripeCount: number;
+  readonly failedCount: number;
+  readonly limitedCount: number;
+  readonly ripeUnseenCount: number;
+  readonly snoozedCount: number;
   readonly settledCount: number;
-  readonly pullRequestCount: number;
   readonly project: EnvironmentProject;
-  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly threads: ReadonlyArray<{
+    readonly thread: EnvironmentThreadShell;
+    readonly stage: FarmPlotStage;
+  }>;
 }
 
 export interface FarmEmptyPlot extends FarmPlotBase {
@@ -87,10 +158,18 @@ export interface FarmBuildingTelemetry {
   readonly enabled: boolean;
 }
 
+export type FarmHelperMode =
+  | "tending"
+  | "preparing"
+  | "waiting_user"
+  | "watching"
+  | "subagent"
+  | "patrol";
+
 export interface FarmHelperActor {
   readonly id: string;
   readonly sprite: FarmHelperSpriteKey;
-  readonly mode: "tending" | "patrol";
+  readonly mode: FarmHelperMode;
   readonly plotKey: string | null;
   readonly anchorU: number;
   readonly anchorV: number;
@@ -100,10 +179,16 @@ export interface FarmHelperActor {
 export interface FarmManorTelemetry {
   readonly totalProjects: number;
   readonly totalThreads: number;
-  readonly workingCount: number;
   readonly attentionCount: number;
-  readonly wiltedCount: number;
-  readonly ripeCount: number;
+  readonly failedCount: number;
+  readonly limitedCount: number;
+  readonly preparingCount: number;
+  readonly workingCount: number;
+  readonly waitingCount: number;
+  readonly wokeCount: number;
+  readonly ripeUnseenCount: number;
+  readonly readyCount: number;
+  readonly snoozedCount: number;
   readonly settledCount: number;
   readonly pullRequestCount: number;
   readonly workflowThreadCount: number;
@@ -118,6 +203,7 @@ export interface FarmManorProjection {
   readonly buildings: ReadonlyArray<FarmBuildingTelemetry>;
   readonly helpers: ReadonlyArray<FarmHelperActor>;
   readonly telemetry: FarmManorTelemetry;
+  readonly attentionPlotKeys: ReadonlyArray<string>;
   readonly firstAttentionPlotKey: string | null;
 }
 
@@ -129,6 +215,11 @@ export interface ProjectFarmManorInput {
   readonly granularity: FarmGranularity;
   readonly zoomedProjectKey: string | null;
   readonly showSettled: boolean;
+  readonly showSnoozed?: boolean;
+  readonly delegatedUnderParent?: ReadonlySet<string>;
+  readonly unsentDraftKeys?: ReadonlySet<string>;
+  readonly localLastVisitedAtByThreadId?: Readonly<Record<string, string>>;
+  readonly now?: string;
   readonly pullRequestsSupported: boolean;
   readonly workflowsEnabled: boolean;
   readonly hasMcpFailures: boolean;
@@ -140,13 +231,56 @@ const RIPE_CROPS: ReadonlyArray<FarmCropSpriteKey> = [
   "crop_ripe_pumpkin",
 ];
 
-const HELPER_ROSTER: ReadonlyArray<FarmHelperSpriteKey> = [
-  "helper_farmer_a",
-  "pet_shiba",
-  "helper_farmer_b",
-  "pet_cat",
-  "pet_piggy",
-];
+const FARMER_SPRITES: ReadonlyArray<FarmHelperSpriteKey> = ["helper_farmer_a", "helper_farmer_b"];
+const PET_SPRITES: ReadonlyArray<FarmHelperSpriteKey> = ["pet_shiba", "pet_cat", "pet_piggy"];
+
+const STAGE_PRIORITY: Record<FarmPlotStage, number> = {
+  approval: 0,
+  action: 1,
+  input: 2,
+  request: 3,
+  plan: 4,
+  failed: 5,
+  limited: 6,
+  offline: 7,
+  preparing: 8,
+  working: 9,
+  waiting: 10,
+  woke: 11,
+  ripe_unseen: 12,
+  ready: 13,
+  sprout: 14,
+  snoozed: 15,
+  settled: 16,
+};
+
+const PR_HEALTH_PRIORITY: Record<Exclude<FarmPlotPrHealth, null>, number> = {
+  failing: 0,
+  conflicting: 1,
+  pending: 2,
+  open: 3,
+  approved: 4,
+};
+
+export function isPlotNeedsYouStage(stage: FarmPlotStage): boolean {
+  return (
+    stage === "approval" ||
+    stage === "action" ||
+    stage === "input" ||
+    stage === "request" ||
+    stage === "plan" ||
+    stage === "failed" ||
+    stage === "limited"
+  );
+}
+
+export function isPlotBlockingInterruptStage(stage: FarmPlotStage): boolean {
+  return stage === "approval" || stage === "action" || stage === "input" || stage === "request";
+}
+
+export function isPlotActiveWorkStage(stage: FarmPlotStage): boolean {
+  return stage === "preparing" || stage === "working" || stage === "waiting";
+}
 
 function deterministicHash(seed: string): number {
   let hash = 2166136261;
@@ -168,112 +302,251 @@ function isThreadSettled(thread: EnvironmentThreadShell): boolean {
   return thread.settledAt !== null;
 }
 
-function countThreadPullRequests(thread: EnvironmentThreadShell): number {
-  let count = thread.pullRequests.length;
-  if (count === 0 && (thread.linkedPullRequest || thread.branchPullRequest)) {
-    count = 1;
-  }
-  return count;
-}
-
-export function classifyThreadStage(thread: EnvironmentThreadShell): {
-  readonly stage: FarmPlotStage;
-  readonly attentionCode: "approval" | "input" | "plan" | "error" | null;
+function resolveThreadPullRequestSummary(thread: EnvironmentThreadShell): {
+  readonly count: number;
+  readonly prHealth: FarmPlotPrHealth;
+  readonly isWatchingPr: boolean;
 } {
-  if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
-    return { stage: "attention", attentionCode: "approval" };
+  const visibleLinks = thread.pullRequests.filter((link) => link.source !== "stack-dismissed");
+  let count = visibleLinks.length;
+  let isWatchingPr = false;
+  let bestHealth: Exclude<FarmPlotPrHealth, null> | null = null;
+
+  const consider = (candidate: Exclude<FarmPlotPrHealth, null>) => {
+    if (bestHealth === null || PR_HEALTH_PRIORITY[candidate] < PR_HEALTH_PRIORITY[bestHealth]) {
+      bestHealth = candidate;
+    }
+  };
+
+  for (const link of visibleLinks) {
+    if (link.watch !== undefined) isWatchingPr = true;
+    const snap = link.snapshot;
+    if (!snap || snap.state !== "open") continue;
+    if (snap.checksState === "failing") {
+      consider("failing");
+    } else if (snap.mergeability === "conflicting" || snap.rebaseRequired === true) {
+      consider("conflicting");
+    } else if (snap.checksState === "pending" || snap.reviewDecision === "changes-requested") {
+      consider("pending");
+    } else if (snap.reviewDecision === "approved") {
+      consider("approved");
+    } else {
+      consider("open");
+    }
   }
-  if (
-    thread.hasPendingUserInput ||
-    thread.pendingSubagentRequest === "user_input" ||
-    (thread.pendingGuestMessageCount ?? 0) > 0
-  ) {
-    return { stage: "attention", attentionCode: "input" };
+
+  if (count === 0) {
+    const legacy = thread.linkedPullRequest ?? thread.branchPullRequest ?? null;
+    if (legacy) {
+      count = 1;
+      bestHealth = "open";
+    }
   }
-  if (thread.hasActionableProposedPlan) {
-    return { stage: "attention", attentionCode: "plan" };
-  }
-  if (
-    threadRuntimeIsActive(thread.runtime) ||
-    thread.remoteWorking === true ||
-    (thread.runningSubagentCount ?? 0) > 0
-  ) {
-    return { stage: "working", attentionCode: null };
-  }
-  if (
-    thread.runtime?.status === "failed" ||
-    thread.latestRun?.status === "failed" ||
-    (thread.runtime?.lastError !== null && thread.runtime?.lastError !== undefined)
-  ) {
-    return { stage: "wilted", attentionCode: "error" };
-  }
-  if (isThreadSettled(thread)) {
-    return { stage: "settled", attentionCode: null };
-  }
-  if (thread.latestRun !== null || thread.itemCount > 2) {
-    return { stage: "ripe", attentionCode: null };
-  }
-  return { stage: "sprout", attentionCode: null };
+
+  return { count, prHealth: bestHealth, isWatchingPr };
 }
 
-function selectThreadSprites(
+function resolveGroupColor(thread: EnvironmentThreadShell): ProjectIconColor | null {
+  const icon = thread.group?.icon;
+  if (!icon || icon.kind === "emoji") return null;
+  return icon.color ?? null;
+}
+
+/**
+ * Classifies a T3 thread using T3's official 13-state `resolveThreadListRowStatus`
+ * plus Snooze/Wake, Unseen Completion, Proposed Plan, and Settled rules.
+ */
+export function classifyThreadPlotState(
   thread: EnvironmentThreadShell,
-  stage: FarmPlotStage,
-): {
+  options?: {
+    readonly now?: string;
+    readonly localLastVisitedAt?: string | null;
+  },
+): ClassifiedThreadPlotState {
+  const now = options?.now ?? new Date().toISOString();
+  const effectiveLastVisitedAt =
+    thread.lastVisitedAt !== undefined
+      ? thread.lastVisitedAt
+      : (options?.localLastVisitedAt ?? null);
+  const statusInput = { ...thread, lastVisitedAt: effectiveLastVisitedAt };
+
+  const settled = isThreadSettled(thread);
+  const snoozed = !settled && effectiveSnoozed(thread, { now });
+  const wokeAt = settled ? null : threadWokeAt(thread, { now });
+  const wokeUnseen = isThreadWokeUnseen({
+    wokeAt,
+    settled,
+    lastVisitedAt: effectiveLastVisitedAt,
+    latestRunCompletedAt: thread.latestRun?.completedAt ?? null,
+  });
+  const unseenComplete = hasUnseenCompletion(statusInput);
+  const prSummary = resolveThreadPullRequestSummary(thread);
+  const isSubagentRequest = thread.pendingSubagentRequest != null;
+  const isUserOnlyRequest = thread.source?.pendingRuntimeRequest?.userOnly === true;
+  const isStopRequested = thread.source?.latestRunStopRequested === true;
+  const isAutoResumingLimit = thread.limitRecovery?.autoResume === true;
+  const workingStartedAt = resolveThreadWorkingStartedAt({
+    latestRun: thread.latestRun,
+    runtime: thread.runtime,
+  });
+
+  let stage: FarmPlotStage;
+  if (snoozed) {
+    stage = "snoozed";
+  } else if (settled) {
+    stage = "settled";
+  } else {
+    const rowStatus = resolveThreadListRowStatus(statusInput);
+    switch (rowStatus) {
+      case "approval":
+        stage = "approval";
+        break;
+      case "action":
+        stage = "action";
+        break;
+      case "input":
+        stage = "input";
+        break;
+      case "request":
+        stage = "request";
+        break;
+      case "failed":
+        stage = "failed";
+        break;
+      case "limited":
+        stage = "limited";
+        break;
+      case "connecting":
+      case "reconnecting":
+      case "offline":
+        stage = "offline";
+        break;
+      case "preparing":
+        stage = "preparing";
+        break;
+      case "working":
+        stage = "working";
+        break;
+      case "waiting":
+        stage = "waiting";
+        break;
+      case "ready":
+        if (thread.hasActionableProposedPlan) {
+          stage = "plan";
+        } else if (wokeUnseen) {
+          stage = "woke";
+        } else if (unseenComplete) {
+          stage = "ripe_unseen";
+        } else if (thread.latestRun !== null || thread.itemCount > 2) {
+          stage = "ready";
+        } else {
+          stage = "sprout";
+        }
+        break;
+    }
+  }
+
+  return {
+    stage,
+    isSubagentRequest,
+    isUserOnlyRequest,
+    isStopRequested,
+    isWatchingPr: prSummary.isWatchingPr,
+    isAutoResumingLimit,
+    hasUnseenCompletion: unseenComplete,
+    wokeAt,
+    isWokeUnseen: wokeUnseen,
+    isSnoozed: snoozed,
+    prHealth: prSummary.prHealth,
+    pullRequestCount: prSummary.count,
+    workingStartedAt,
+  };
+}
+
+function selectPlotSprites(input: {
+  readonly seed: string;
+  readonly stage: FarmPlotStage;
+  readonly isWorktree: boolean;
+  readonly isPinned: boolean;
+}): {
   readonly bedSprite: FarmBedSpriteKey;
   readonly cropSprite: FarmCropSpriteKey | null;
 } {
+  const { seed, stage, isWorktree, isPinned } = input;
+
   if (stage === "settled") {
     return { bedSprite: "bed_barn_crate", cropSprite: null };
   }
-  const isSnoozed = thread.snoozedUntil !== null;
+  if (stage === "snoozed") {
+    return { bedSprite: "bed_coldframe", cropSprite: null };
+  }
+
+  // Never bury an unseen failure inside a closed greenhouse — let the wilted crop stay unmistakable.
   let bedSprite: FarmBedSpriteKey;
-  if (thread.worktreePath !== null) {
+  if (isWorktree) {
     bedSprite = "bed_worktree";
-  } else if (thread.pinnedAt !== null || thread.hasActionableProposedPlan) {
+  } else if (stage === "failed") {
+    bedSprite = "bed_tilled_dry";
+  } else if (stage === "plan" || isPinned) {
     bedSprite = "bed_greenhouse";
-  } else if (isSnoozed) {
-    bedSprite = "bed_coldframe";
-  } else if (stage === "working" || stage === "attention") {
+  } else if (
+    stage === "working" ||
+    stage === "preparing" ||
+    stage === "waiting" ||
+    stage === "approval" ||
+    stage === "action" ||
+    stage === "input" ||
+    stage === "request"
+  ) {
     bedSprite = "bed_tilled_wet";
   } else {
     bedSprite = "bed_tilled_dry";
   }
 
-  // Greenhouse and coldframe sprites already encapsulate enclosed foliage cleanly.
-  if (bedSprite === "bed_greenhouse" || bedSprite === "bed_coldframe") {
+  if (bedSprite === "bed_greenhouse") {
     return { bedSprite, cropSprite: null };
   }
 
   switch (stage) {
-    case "working":
-      return { bedSprite, cropSprite: "crop_growing" };
-    case "attention":
-      return { bedSprite, cropSprite: "crop_growing" };
-    case "wilted":
-      return { bedSprite, cropSprite: "crop_wilted" };
-    case "ripe":
-      return { bedSprite, cropSprite: pickRipeCrop(thread.id) };
     case "sprout":
+    case "preparing":
       return { bedSprite, cropSprite: "crop_sprout" };
+    case "approval":
+    case "action":
+    case "input":
+    case "request":
+    case "plan":
+    case "limited":
+    case "offline":
+    case "working":
+    case "waiting":
+      return { bedSprite, cropSprite: "crop_growing" };
+    case "failed":
+      return { bedSprite, cropSprite: "crop_wilted" };
+    case "woke":
+    case "ripe_unseen":
+    case "ready":
+      return { bedSprite, cropSprite: pickRipeCrop(seed) };
   }
 }
 
-const STAGE_PRIORITY: Record<FarmPlotStage, number> = {
-  attention: 0,
-  wilted: 1,
-  working: 2,
-  ripe: 3,
-  sprout: 4,
-  settled: 5,
-};
-
-function compareByUrgencyThenRecency(
-  a: { readonly stage: FarmPlotStage; readonly updatedAt: string | null; readonly key: string },
-  b: { readonly stage: FarmPlotStage; readonly updatedAt: string | null; readonly key: string },
+function comparePlotUrgency(
+  a: {
+    readonly stage: FarmPlotStage;
+    readonly isPinned: boolean;
+    readonly updatedAt: string | null;
+    readonly key: string;
+  },
+  b: {
+    readonly stage: FarmPlotStage;
+    readonly isPinned: boolean;
+    readonly updatedAt: string | null;
+    readonly key: string;
+  },
 ): number {
   const stageDiff = STAGE_PRIORITY[a.stage] - STAGE_PRIORITY[b.stage];
   if (stageDiff !== 0) return stageDiff;
+  if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
   const aTime = a.updatedAt ?? "";
   const bTime = b.updatedAt ?? "";
   if (aTime !== bTime) return bTime.localeCompare(aTime);
@@ -285,6 +558,12 @@ function compareByUrgencyThenRecency(
  * Zero decorative state: every plot, helper, and landmark reflects real T3 entities.
  */
 export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProjection {
+  const now = input.now ?? new Date().toISOString();
+  const showSnoozed = input.showSnoozed === true;
+  const delegatedUnderParent = input.delegatedUnderParent ?? new Set<string>();
+  const unsentDraftKeys = input.unsentDraftKeys ?? new Set<string>();
+  const localLastVisited = input.localLastVisitedAtByThreadId;
+
   const envLabelById = new Map<EnvironmentId, string>();
   let connectedEnvironments = 0;
   let hasConnectionError = false;
@@ -308,38 +587,93 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
     );
   }
 
-  const filteredThreads = input.threads.filter(
-    (thread) =>
-      thread.deletedAt === null &&
-      (input.environmentFilter === "all" || thread.environmentId === input.environmentFilter),
-  );
+  // Match T3 sidebar's exact listing filter so subagents, side chats, archived rows,
+  // and delegated child threads never duplicate as standalone courtyard beds.
+  const listedThreads = input.threads.filter((thread) => {
+    if (thread.deletedAt !== null || thread.archivedAt !== null) return false;
+    if (input.environmentFilter !== "all" && thread.environmentId !== input.environmentFilter) {
+      return false;
+    }
+    if (!isListedThreadLineage(thread.lineage)) return false;
+    const tKey = scopedThreadKey({ environmentId: thread.environmentId, threadId: thread.id });
+    if (delegatedUnderParent.has(tKey)) return false;
+    return true;
+  });
 
-  let workingCount = 0;
   let attentionCount = 0;
-  let wiltedCount = 0;
-  let ripeCount = 0;
+  let failedCount = 0;
+  let limitedCount = 0;
+  let preparingCount = 0;
+  let workingCount = 0;
+  let waitingCount = 0;
+  let wokeCount = 0;
+  let ripeUnseenCount = 0;
+  let readyCount = 0;
+  let snoozedCount = 0;
   let settledCount = 0;
   let pullRequestCount = 0;
   let workflowThreadCount = 0;
 
-  const classifiedThreads = filteredThreads.map((thread) => {
-    const { stage, attentionCode } = classifyThreadStage(thread);
-    const prCount = countThreadPullRequests(thread);
-    pullRequestCount += prCount;
+  const classifiedThreads = listedThreads.map((thread) => {
+    const classified = classifyThreadPlotState(thread, {
+      now,
+      localLastVisitedAt: localLastVisited?.[thread.id] ?? null,
+    });
+    pullRequestCount += classified.pullRequestCount;
     if (thread.workflowRun !== null) workflowThreadCount += 1;
-    if (stage === "working") workingCount += 1;
-    else if (stage === "attention") attentionCount += 1;
-    else if (stage === "wilted") wiltedCount += 1;
-    else if (stage === "ripe") ripeCount += 1;
-    else if (stage === "settled") settledCount += 1;
-    return { thread, stage, attentionCode, prCount };
+
+    switch (classified.stage) {
+      case "approval":
+      case "action":
+      case "input":
+      case "request":
+      case "plan":
+        attentionCount += 1;
+        break;
+      case "failed":
+        failedCount += 1;
+        break;
+      case "limited":
+        limitedCount += 1;
+        break;
+      case "preparing":
+        preparingCount += 1;
+        break;
+      case "working":
+        workingCount += 1;
+        break;
+      case "waiting":
+        waitingCount += 1;
+        break;
+      case "woke":
+        wokeCount += 1;
+        break;
+      case "ripe_unseen":
+        ripeUnseenCount += 1;
+        break;
+      case "ready":
+        readyCount += 1;
+        break;
+      case "snoozed":
+        snoozedCount += 1;
+        break;
+      case "settled":
+        settledCount += 1;
+        break;
+      case "offline":
+      case "sprout":
+        break;
+    }
+
+    return { thread, classified, group: thread.group ?? null };
   });
 
   const zoomedProject =
     input.zoomedProjectKey !== null ? (projectByKey.get(input.zoomedProjectKey) ?? null) : null;
 
   const visibleThreads = classifiedThreads.filter((entry) => {
-    if (!input.showSettled && entry.stage === "settled") return false;
+    if (!input.showSettled && entry.classified.stage === "settled") return false;
+    if (!showSnoozed && entry.classified.stage === "snoozed") return false;
     if (zoomedProject !== null) {
       return (
         entry.thread.environmentId === zoomedProject.environmentId &&
@@ -363,24 +697,45 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
   const plots: FarmPlotItem[] = [];
 
   if (resolvedMode === "threads") {
-    const sorted = [...visibleThreads].sort((a, b) =>
-      compareByUrgencyThenRecency(
-        { stage: a.stage, updatedAt: a.thread.updatedAt, key: a.thread.id },
-        { stage: b.stage, updatedAt: b.thread.updatedAt, key: b.thread.id },
+    const urgencySorted = [...visibleThreads].sort((a, b) =>
+      comparePlotUrgency(
+        {
+          stage: a.classified.stage,
+          isPinned: a.thread.pinnedAt !== null,
+          updatedAt: a.thread.updatedAt,
+          key: a.thread.id,
+        },
+        {
+          stage: b.classified.stage,
+          isPinned: b.thread.pinnedAt !== null,
+          updatedAt: b.thread.updatedAt,
+          key: b.thread.id,
+        },
       ),
     );
-    sorted.forEach((entry, index) => {
-      const { thread, stage, attentionCode, prCount } = entry;
+    // Keep threads sharing a ThreadGroup contiguous right inside the courtyard grid.
+    const ordered = adjacentGroupMembers(urgencySorted);
+
+    ordered.forEach((entry, index) => {
+      const { thread, classified } = entry;
       const pKey = scopedProjectKey({
         environmentId: thread.environmentId,
         projectId: thread.projectId,
       });
       const project = projectByKey.get(pKey);
-      const { bedSprite, cropSprite } = selectThreadSprites(thread, stage);
       const tKey = scopedThreadKey({
         environmentId: thread.environmentId,
         threadId: thread.id,
       });
+      const isWorktree = thread.worktreePath !== null;
+      const isPinned = thread.pinnedAt !== null;
+      const { bedSprite, cropSprite } = selectPlotSprites({
+        seed: thread.id,
+        stage: classified.stage,
+        isWorktree,
+        isPinned,
+      });
+
       plots.push({
         kind: "thread",
         key: tKey,
@@ -396,16 +751,31 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         branch: thread.branch,
         worktreePath: thread.worktreePath,
         modelLabel: thread.modelSelection?.model ?? null,
-        stage,
+        stage: classified.stage,
         bedSprite,
         cropSprite,
-        attentionCode,
-        isWorktree: thread.worktreePath !== null,
-        isPinned: thread.pinnedAt !== null,
-        isSnoozed: thread.snoozedUntil !== null,
-        hasPullRequest: prCount > 0,
-        pullRequestCount: prCount,
+        isWorktree,
+        isPinned,
+        isSnoozed: classified.isSnoozed,
+        snoozedUntil: thread.snoozedUntil,
+        hasUnsentDraft: unsentDraftKeys.has(tKey),
+        groupName: thread.group?.name ?? null,
+        groupColor: resolveGroupColor(thread),
+        hasPullRequest: classified.pullRequestCount > 0,
+        pullRequestCount: classified.pullRequestCount,
+        prHealth: classified.prHealth,
+        isWatchingPr: classified.isWatchingPr,
+        isSubagentRequest: classified.isSubagentRequest,
+        isUserOnlyRequest: classified.isUserOnlyRequest,
+        isStopRequested: classified.isStopRequested,
+        pendingGuestMessageCount: thread.pendingGuestMessageCount ?? 0,
+        usageLimitResetAt:
+          thread.runtime?.usageLimitResetAt ?? thread.limitRecovery?.resetAt ?? null,
+        isAutoResumingLimit: classified.isAutoResumingLimit,
         runningSubagentCount: thread.runningSubagentCount ?? 0,
+        workingStartedAt: classified.workingStartedAt,
+        hasUnseenCompletion: classified.hasUnseenCompletion,
+        isWokeUnseen: classified.isWokeUnseen,
         updatedAt: thread.updatedAt,
         thread,
       });
@@ -427,110 +797,150 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         environmentId: project.environmentId,
         projectId: project.id,
       });
-      const pThreads = threadsByProject.get(pKey) ?? [];
+      const rawThreads = threadsByProject.get(pKey) ?? [];
+      const sortedThreads = [...rawThreads].sort((a, b) =>
+        comparePlotUrgency(
+          {
+            stage: a.classified.stage,
+            isPinned: a.thread.pinnedAt !== null,
+            updatedAt: a.thread.updatedAt,
+            key: a.thread.id,
+          },
+          {
+            stage: b.classified.stage,
+            isPinned: b.thread.pinnedAt !== null,
+            updatedAt: b.thread.updatedAt,
+            key: b.thread.id,
+          },
+        ),
+      );
+
       let pWorking = 0;
       let pAttention = 0;
-      let pWilted = 0;
-      let pRipe = 0;
+      let pFailed = 0;
+      let pLimited = 0;
+      let pRipeUnseen = 0;
+      let pSnoozed = 0;
       let pSettled = 0;
       let pPrCount = 0;
+      let pGuestCount = 0;
+      let pSubagents = 0;
       let hasWorktree = false;
-      let hasPinned = false;
+      let hasPinned = project.pinnedAt != null;
+      let hasDraft = false;
+      let isWatchingPr = false;
+      let isSubagentRequest = false;
+      let isUserOnlyRequest = false;
+      let isStopRequested = false;
+      let prHealth: FarmPlotPrHealth = null;
       let latestUpdatedAt: string | null = null;
-      let topAttention: "approval" | "input" | "plan" | "error" | null = null;
-      let runningSubagents = 0;
+      let earliestWorkingStart: string | null = null;
 
-      for (const entry of pThreads) {
-        pPrCount += entry.prCount;
-        runningSubagents += entry.thread.runningSubagentCount ?? 0;
-        if (entry.thread.worktreePath !== null) hasWorktree = true;
-        if (entry.thread.pinnedAt !== null) hasPinned = true;
-        if (latestUpdatedAt === null || entry.thread.updatedAt > latestUpdatedAt) {
-          latestUpdatedAt = entry.thread.updatedAt;
+      for (const entry of sortedThreads) {
+        const { thread, classified } = entry;
+        const tKey = scopedThreadKey({ environmentId: thread.environmentId, threadId: thread.id });
+        pPrCount += classified.pullRequestCount;
+        pGuestCount += thread.pendingGuestMessageCount ?? 0;
+        pSubagents += thread.runningSubagentCount ?? 0;
+        if (thread.worktreePath !== null) hasWorktree = true;
+        if (thread.pinnedAt !== null) hasPinned = true;
+        if (unsentDraftKeys.has(tKey)) hasDraft = true;
+        if (classified.isWatchingPr) isWatchingPr = true;
+        if (classified.isSubagentRequest) isSubagentRequest = true;
+        if (classified.isUserOnlyRequest) isUserOnlyRequest = true;
+        if (classified.isStopRequested) isStopRequested = true;
+        if (
+          classified.prHealth !== null &&
+          (prHealth === null ||
+            PR_HEALTH_PRIORITY[classified.prHealth] < PR_HEALTH_PRIORITY[prHealth])
+        ) {
+          prHealth = classified.prHealth;
         }
-        if (entry.stage === "attention") {
-          pAttention += 1;
-          if (topAttention === null) topAttention = entry.attentionCode;
-        } else if (entry.stage === "working") {
-          pWorking += 1;
-        } else if (entry.stage === "wilted") {
-          pWilted += 1;
-          if (topAttention === null) topAttention = "error";
-        } else if (entry.stage === "ripe") {
-          pRipe += 1;
-        } else if (entry.stage === "settled") {
-          pSettled += 1;
+        if (latestUpdatedAt === null || thread.updatedAt > latestUpdatedAt) {
+          latestUpdatedAt = thread.updatedAt;
+        }
+        if (
+          classified.workingStartedAt !== null &&
+          (earliestWorkingStart === null || classified.workingStartedAt < earliestWorkingStart)
+        ) {
+          earliestWorkingStart = classified.workingStartedAt;
+        }
+
+        switch (classified.stage) {
+          case "approval":
+          case "action":
+          case "input":
+          case "request":
+          case "plan":
+            pAttention += 1;
+            break;
+          case "failed":
+            pFailed += 1;
+            break;
+          case "limited":
+            pLimited += 1;
+            break;
+          case "preparing":
+          case "working":
+          case "waiting":
+            pWorking += 1;
+            break;
+          case "ripe_unseen":
+            pRipeUnseen += 1;
+            break;
+          case "snoozed":
+            pSnoozed += 1;
+            break;
+          case "settled":
+            pSettled += 1;
+            break;
+          default:
+            break;
         }
       }
 
-      const stage: FarmPlotStage =
-        pAttention > 0
-          ? "attention"
-          : pWilted > 0
-            ? "wilted"
-            : pWorking > 0
-              ? "working"
-              : pRipe > 0
-                ? "ripe"
-                : pThreads.length > 0 && pSettled === pThreads.length
-                  ? "settled"
-                  : "sprout";
-
-      let bedSprite: FarmBedSpriteKey = "bed_tilled_dry";
-      let cropSprite: FarmCropSpriteKey | null = "crop_sprout";
-      if (stage === "settled") {
-        bedSprite = "bed_barn_crate";
-        cropSprite = null;
-      } else if (hasWorktree) {
-        bedSprite = "bed_worktree";
-        cropSprite =
-          stage === "working" || stage === "attention"
-            ? "crop_growing"
-            : stage === "wilted"
-              ? "crop_wilted"
-              : stage === "ripe"
-                ? pickRipeCrop(project.id)
-                : "crop_sprout";
-      } else if (hasPinned || project.pinnedAt != null) {
-        bedSprite = "bed_greenhouse";
-        cropSprite = null;
-      } else {
-        bedSprite =
-          stage === "working" || stage === "attention" ? "bed_tilled_wet" : "bed_tilled_dry";
-        cropSprite =
-          stage === "working" || stage === "attention"
-            ? "crop_growing"
-            : stage === "wilted"
-              ? "crop_wilted"
-              : stage === "ripe"
-                ? pickRipeCrop(project.id)
-                : "crop_sprout";
-      }
+      const stage: FarmPlotStage = sortedThreads[0]?.classified.stage ?? "sprout";
+      const { bedSprite, cropSprite } = selectPlotSprites({
+        seed: project.id,
+        stage,
+        isWorktree: hasWorktree,
+        isPinned: hasPinned,
+      });
 
       return {
         pKey,
         project,
-        pThreads,
+        sortedThreads,
         stage,
         bedSprite,
         cropSprite,
-        topAttention,
         pWorking,
         pAttention,
-        pRipe,
+        pFailed,
+        pLimited,
+        pRipeUnseen,
+        pSnoozed,
         pSettled,
         pPrCount,
+        pGuestCount,
+        pSubagents,
         hasWorktree,
         hasPinned,
-        runningSubagents,
+        hasDraft,
+        isWatchingPr,
+        isSubagentRequest,
+        isUserOnlyRequest,
+        isStopRequested,
+        prHealth,
         latestUpdatedAt,
+        earliestWorkingStart,
       };
     });
 
     projectEntries.sort((a, b) =>
-      compareByUrgencyThenRecency(
-        { stage: a.stage, updatedAt: a.latestUpdatedAt, key: a.pKey },
-        { stage: b.stage, updatedAt: b.latestUpdatedAt, key: b.pKey },
+      comparePlotUrgency(
+        { stage: a.stage, isPinned: a.hasPinned, updatedAt: a.latestUpdatedAt, key: a.pKey },
+        { stage: b.stage, isPinned: b.hasPinned, updatedAt: b.latestUpdatedAt, key: b.pKey },
       ),
     );
 
@@ -549,21 +959,39 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         stage: entry.stage,
         bedSprite: entry.bedSprite,
         cropSprite: entry.cropSprite,
-        attentionCode: entry.topAttention,
         isWorktree: entry.hasWorktree,
-        isPinned: entry.hasPinned || entry.project.pinnedAt != null,
-        isSnoozed: false,
+        isPinned: entry.hasPinned,
+        isSnoozed: entry.stage === "snoozed",
+        snoozedUntil: null,
+        hasUnsentDraft: entry.hasDraft,
+        groupName: null,
+        groupColor: null,
         hasPullRequest: entry.pPrCount > 0,
         pullRequestCount: entry.pPrCount,
-        runningSubagentCount: entry.runningSubagents,
-        threadCount: entry.pThreads.length,
+        prHealth: entry.prHealth,
+        isWatchingPr: entry.isWatchingPr,
+        isSubagentRequest: entry.isSubagentRequest,
+        isUserOnlyRequest: entry.isUserOnlyRequest,
+        isStopRequested: entry.isStopRequested,
+        pendingGuestMessageCount: entry.pGuestCount,
+        usageLimitResetAt: null,
+        isAutoResumingLimit: false,
+        runningSubagentCount: entry.pSubagents,
+        workingStartedAt: entry.earliestWorkingStart,
+        threadCount: entry.sortedThreads.length,
         workingCount: entry.pWorking,
         attentionCount: entry.pAttention,
-        ripeCount: entry.pRipe,
+        failedCount: entry.pFailed,
+        limitedCount: entry.pLimited,
+        ripeUnseenCount: entry.pRipeUnseen,
+        snoozedCount: entry.pSnoozed,
         settledCount: entry.pSettled,
         updatedAt: entry.latestUpdatedAt,
         project: entry.project,
-        threads: entry.pThreads.map((item) => item.thread),
+        threads: entry.sortedThreads.map((item) => ({
+          thread: item.thread,
+          stage: item.classified.stage,
+        })),
       });
     });
   }
@@ -584,45 +1012,96 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       stage: "sprout",
       bedSprite: "bed_tilled_dry",
       cropSprite: null,
-      attentionCode: null,
       isWorktree: false,
       isPinned: false,
       isSnoozed: false,
+      snoozedUntil: null,
+      hasUnsentDraft: false,
+      groupName: null,
+      groupColor: null,
       hasPullRequest: false,
+      pullRequestCount: 0,
+      prHealth: null,
+      isWatchingPr: false,
+      isSubagentRequest: false,
+      isUserOnlyRequest: false,
+      isStopRequested: false,
+      pendingGuestMessageCount: 0,
+      usageLimitResetAt: null,
+      isAutoResumingLimit: false,
       runningSubagentCount: 0,
+      workingStartedAt: null,
       updatedAt: null,
     });
   }
 
-  const firstAttentionPlot =
-    plots.find(
-      (plot) => plot.kind !== "empty" && (plot.stage === "attention" || plot.stage === "wilted"),
-    ) ?? null;
+  const attentionPlotKeys = plots
+    .filter((plot) => plot.kind !== "empty" && isPlotNeedsYouStage(plot.stage))
+    .map((plot) => plot.key);
 
-  // Assign CC0 helpers & pets: working/attention plots get a tending helper, plus 2 patrol pets.
-  const activePlots = plots.filter(
-    (plot) => plot.kind !== "empty" && (plot.stage === "working" || plot.stage === "attention"),
-  );
+  // Assign CC0 helpers 1:1 with real execution state (tending, preparing, waiting_user, subagents, watching).
   const helpers: FarmHelperActor[] = [];
-  const maxTenders = Math.min(activePlots.length, 6);
-  for (let i = 0; i < maxTenders; i += 1) {
-    const plot = activePlots[i]!;
-    helpers.push({
-      id: `tender:${plot.key}`,
-      sprite: HELPER_ROSTER[i % HELPER_ROSTER.length] ?? "helper_farmer_a",
-      mode: "tending",
-      plotKey: plot.key,
-      anchorU: plot.anchor.u - 15,
-      anchorV: plot.anchor.v + 5,
-      patrolOffset: i * 0.23,
-    });
+  let assignedPrimaryPlots = 0;
+
+  for (const plot of plots) {
+    if (plot.kind === "empty") continue;
+    if (assignedPrimaryPlots >= 8) break;
+
+    if (plot.stage === "working" || plot.stage === "preparing") {
+      helpers.push({
+        id: `farmer:${plot.key}`,
+        sprite: FARMER_SPRITES[assignedPrimaryPlots % FARMER_SPRITES.length] ?? "helper_farmer_a",
+        mode: plot.stage === "preparing" ? "preparing" : "tending",
+        plotKey: plot.key,
+        anchorU: plot.anchor.u - 15,
+        anchorV: plot.anchor.v + 5,
+        patrolOffset: assignedPrimaryPlots * 0.21,
+      });
+      assignedPrimaryPlots += 1;
+
+      const subagentPets = Math.min(plot.runningSubagentCount, 2);
+      for (let s = 0; s < subagentPets; s += 1) {
+        helpers.push({
+          id: `subagent:${plot.key}:${s}`,
+          sprite: PET_SPRITES[(assignedPrimaryPlots + s) % PET_SPRITES.length] ?? "pet_shiba",
+          mode: "subagent",
+          plotKey: plot.key,
+          anchorU: plot.anchor.u + (s === 0 ? 15 : -8),
+          anchorV: plot.anchor.v + (s === 0 ? 4 : 10),
+          patrolOffset: (assignedPrimaryPlots + s) * 0.31,
+        });
+      }
+    } else if (isPlotBlockingInterruptStage(plot.stage)) {
+      helpers.push({
+        id: `wait-user:${plot.key}`,
+        sprite: FARMER_SPRITES[assignedPrimaryPlots % FARMER_SPRITES.length] ?? "helper_farmer_b",
+        mode: "waiting_user",
+        plotKey: plot.key,
+        anchorU: plot.anchor.u - 15,
+        anchorV: plot.anchor.v + 5,
+        patrolOffset: assignedPrimaryPlots * 0.19,
+      });
+      assignedPrimaryPlots += 1;
+    } else if (plot.stage === "waiting") {
+      helpers.push({
+        id: `watching:${plot.key}`,
+        sprite: PET_SPRITES[assignedPrimaryPlots % PET_SPRITES.length] ?? "pet_cat",
+        mode: "watching",
+        plotKey: plot.key,
+        anchorU: plot.anchor.u + 14,
+        anchorV: plot.anchor.v + 5,
+        patrolOffset: assignedPrimaryPlots * 0.27,
+      });
+      assignedPrimaryPlots += 1;
+    }
   }
-  const patrolCount = Math.max(2, Math.min(3, 5 - maxTenders));
+
+  const patrolCount = Math.max(1, Math.min(2, 6 - helpers.length));
   for (let i = 0; i < patrolCount; i += 1) {
-    const wp = FARM_HELPER_WALK_POINTS[(i * 3) % FARM_HELPER_WALK_POINTS.length]!;
+    const wp = FARM_HELPER_WALK_POINTS[(i * 4) % FARM_HELPER_WALK_POINTS.length]!;
     helpers.push({
       id: `patrol:${i}`,
-      sprite: HELPER_ROSTER[(maxTenders + i) % HELPER_ROSTER.length] ?? "pet_shiba",
+      sprite: PET_SPRITES[(assignedPrimaryPlots + i) % PET_SPRITES.length] ?? "pet_shiba",
       mode: "patrol",
       plotKey: null,
       anchorU: wp.u,
@@ -676,17 +1155,24 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
     helpers,
     telemetry: {
       totalProjects: filteredProjects.length,
-      totalThreads: filteredThreads.length,
-      workingCount,
+      totalThreads: listedThreads.length,
       attentionCount,
-      wiltedCount,
-      ripeCount,
+      failedCount,
+      limitedCount,
+      preparingCount,
+      workingCount,
+      waitingCount,
+      wokeCount,
+      ripeUnseenCount,
+      readyCount,
+      snoozedCount,
       settledCount,
       pullRequestCount,
       workflowThreadCount,
       connectedEnvironments,
       totalEnvironments: input.environments.length,
     },
-    firstAttentionPlotKey: firstAttentionPlot?.key ?? null,
+    attentionPlotKeys,
+    firstAttentionPlotKey: attentionPlotKeys[0] ?? null,
   };
 }

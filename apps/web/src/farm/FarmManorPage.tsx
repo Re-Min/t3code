@@ -1,26 +1,22 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, msg, part, plural, useGT, useMessages } from "gt-react";
 import {
   AlertCircleIcon,
   ArchiveIcon,
   ArrowLeftIcon,
-  CheckIcon,
+  ClockIcon,
   FolderPlusIcon,
-  GitBranchIcon,
   MapIcon,
   Maximize2Icon,
-  MessageSquareIcon,
   MinusIcon,
-  PinIcon,
-  PinOffIcon,
   PlusIcon,
-  RotateCcwIcon,
   SearchIcon,
   SproutIcon,
-  XIcon,
+  Undo2Icon,
   ZoomInIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -30,47 +26,92 @@ import {
   connectionPhaseDotClassName,
   connectionPhasePingClassName,
 } from "~/components/ConnectionStatusDot";
-import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
+import { useSnoozeWakeClock } from "~/components/Sidebar.logic";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { SidebarInset, SidebarTrigger } from "~/components/ui/sidebar";
 import { useWorkflowEnvironmentIds } from "~/components/workflows/useWorkflowEnvironmentIds";
+import { useUnsentDraftKeys } from "~/composerDraftStore";
+import {
+  threadUndoLabel,
+  undoLatestThreadAction,
+  useThreadUndoNotice,
+} from "~/hooks/showThreadUndoNotice";
+import { useBroadcastModeEnabled } from "~/hooks/useBroadcastMode";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
-import { useThreadActions } from "~/hooks/useThreadActions";
-import { useProjects, useVisibleThreadShells } from "~/state/entities";
+import { useNowMinute } from "~/hooks/useNowMinute";
+import { useStableCallback } from "~/hooks/useStableCallback";
+import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
+import { useDelegatedUnderParent, useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useEnvironments, usePullRequestsSupported } from "~/state/environments";
 import { hasMcpFailuresAtom } from "~/state/presentation";
+import { primaryServerKeybindingsAtom } from "~/state/server";
 import { buildThreadRouteParams } from "~/threadRoutes";
+import { useUiStateStore } from "~/uiStateStore";
 import { FarmCanvas25D, type FarmCameraHandle, type FarmCameraSnapshot } from "./FarmCanvas25D";
 import { FarmMinimap } from "./FarmMinimap";
-import {
-  projectFarmManor,
-  type FarmGranularity,
-  type FarmPlotItem,
-  type FarmPlotStage,
-  type FarmProjectPlot,
-  type FarmThreadPlot,
-} from "./farmProjection";
+import { FarmPlotInspector } from "./FarmPlotInspector";
+import { projectFarmManor, type FarmGranularity, type FarmPlotItem } from "./farmProjection";
 import type { FarmBuildingId } from "./farmSceneMeta";
 
-function stageBadgeVariant(
-  stage: FarmPlotStage,
-): "warning" | "error" | "info" | "success" | "secondary" {
-  switch (stage) {
-    case "attention":
-      return "warning";
-    case "wilted":
-      return "error";
-    case "working":
-      return "info";
-    case "ripe":
-      return "success";
-    case "sprout":
-    case "settled":
-      return "secondary";
-  }
+const UNDO_SUMMARY = {
+  Settled: ({ count }: { count: number }) =>
+    msg`${plural({ count }, { "=1": "Settled 1 thread", other: part`Settled ${{ count }} threads` })}`,
+  Snoozed: ({ count }: { count: number }) =>
+    msg`${plural({ count }, { "=1": "Snoozed 1 thread", other: part`Snoozed ${{ count }} threads` })}`,
+  Unpinned: ({ count }: { count: number }) =>
+    msg`${plural({ count }, { "=1": "Unpinned 1 thread", other: part`Unpinned ${{ count }} threads` })}`,
+  Archived: ({ count }: { count: number }) =>
+    msg`${plural({ count }, { "=1": "Archived 1 thread", other: part`Archived ${{ count }} threads` })}`,
+  Discarded: ({ count }: { count: number }) =>
+    msg`${plural({ count }, { "=1": "Discarded 1 draft", other: part`Discarded ${{ count }} drafts` })}`,
+};
+
+function FarmUndoBar() {
+  const notice = useThreadUndoNotice((state) => state.notice);
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const m = useMessages();
+  if (!notice) return null;
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-4">
+      <div className="pointer-events-auto farm-plaque flex items-center gap-2 rounded-md px-2.5 py-1 text-xs text-foreground">
+        <span>{m(UNDO_SUMMARY[notice.action]({ count: notice.count }))}</span>
+        <Button size="xs" variant="secondary" onClick={undoLatestThreadAction}>
+          <Undo2Icon />
+          <span>{threadUndoLabel(keybindings, m)}</span>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function FarmContextMenuBridge({
+  request,
+  onHandled,
+}: {
+  readonly request: {
+    readonly threadRef: ScopedThreadRef;
+    readonly projectCwd: string | null;
+    readonly position: { x: number; y: number };
+  } | null;
+  readonly onHandled: () => void;
+}) {
+  const menu = useThreadActionMenu({
+    threadRef: request?.threadRef ?? null,
+    projectCwd: request?.projectCwd ?? null,
+    canShareWithGuest: true,
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dispatches T3's native context menu once right-clicked threadRef binds to useThreadActionMenu
+  useEffect(() => {
+    if (!request) return;
+    menu.openMenu(request.position);
+    onHandled();
+  }, [menu, onHandled, request]);
+
+  return null;
 }
 
 export function FarmManorPage() {
@@ -78,23 +119,39 @@ export function FarmManorPage() {
   const navigate = useNavigate();
   const projects = useProjects();
   const threads = useVisibleThreadShells();
+  const delegatedUnderParent = useDelegatedUnderParent();
+  const unsentDraftKeys = useUnsentDraftKeys();
+  const localLastVisitedAtByThreadId = useUiStateStore((s) => s.threadLastVisitedAtById);
   const { environments } = useEnvironments();
   const pullRequestsSupported = usePullRequestsSupported();
   const workflowEnvironmentIds = useWorkflowEnvironmentIds();
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
+  const broadcastMode = useBroadcastModeEnabled();
+  const nowMinuteIso = useNowMinute();
+  const snoozeWakeClock = useSnoozeWakeClock(threads);
   const handleNewThread = useNewThreadHandler();
-  const threadActions = useThreadActions();
 
   const [environmentFilter, setEnvironmentFilter] = useState<EnvironmentId | "all">("all");
   const [granularity, setGranularity] = useState<FarmGranularity>("auto");
   const [zoomedProjectKey, setZoomedProjectKey] = useState<string | null>(null);
+  const [showSnoozed, setShowSnoozed] = useState(false);
   const [showSettled, setShowSettled] = useState(false);
   const [selectedPlotKey, setSelectedPlotKey] = useState<string | null>(null);
+  const [selectedPreparingStages, setSelectedPreparingStages] = useState<number | null>(null);
   const [hoveredBuildingId, setHoveredBuildingId] = useState<FarmBuildingId | null>(null);
   const [minimapPreference, setMinimapPreference] = useState<boolean | null>(null);
   const [cameraSnapshot, setCameraSnapshot] = useState<FarmCameraSnapshot | null>(null);
+  const [contextMenuRequest, setContextMenuRequest] = useState<{
+    readonly threadRef: ScopedThreadRef;
+    readonly projectCwd: string | null;
+    readonly position: { x: number; y: number };
+  } | null>(null);
 
   const cameraHandleRef = useRef<FarmCameraHandle | null>(null);
+  const attentionCursorRef = useRef<number>(-1);
+
+  const nowMs = Math.max(Date.parse(nowMinuteIso), snoozeWakeClock);
+  const nowIso = Number.isFinite(nowMs) ? new Date(nowMs).toISOString() : nowMinuteIso;
 
   const projection = projectFarmManor({
     projects,
@@ -103,7 +160,12 @@ export function FarmManorPage() {
     environmentFilter,
     granularity,
     zoomedProjectKey,
+    showSnoozed,
     showSettled,
+    delegatedUnderParent,
+    unsentDraftKeys,
+    localLastVisitedAtByThreadId,
+    now: nowIso,
     pullRequestsSupported,
     workflowsEnabled: workflowEnvironmentIds.length > 0,
     hasMcpFailures,
@@ -111,12 +173,20 @@ export function FarmManorPage() {
 
   const selectedPlot =
     selectedPlotKey !== null
-      ? (projection.plots.find((plot) => plot.key === selectedPlotKey && plot.kind !== "empty") ??
-        null)
+      ? (projection.plots.find(
+          (plot): plot is Exclude<FarmPlotItem, { readonly kind: "empty" }> =>
+            plot.key === selectedPlotKey && plot.kind !== "empty",
+        ) ?? null)
       : null;
 
   const occupiedPlotCount = projection.plots.filter((plot) => plot.kind !== "empty").length;
   const showMinimap = minimapPreference !== null ? minimapPreference : occupiedPlotCount >= 12;
+
+  const activeWorkCount =
+    projection.telemetry.workingCount +
+    projection.telemetry.preparingCount +
+    projection.telemetry.waitingCount;
+  const urgentCount = projection.attentionPlotKeys.length;
 
   const buildingLabels: Record<FarmBuildingId, string> = {
     watermill: gt`Workflows`,
@@ -124,6 +194,24 @@ export function FarmManorPage() {
     "post-office": gt`Pull Requests`,
     "tool-shed": gt`Settings`,
   };
+
+  const handleJumpToNextAttention = () => {
+    const keys = projection.attentionPlotKeys;
+    if (keys.length === 0) return;
+    const currentIndex = selectedPlotKey !== null ? keys.indexOf(selectedPlotKey) : -1;
+    const nextIndex =
+      currentIndex >= 0
+        ? (currentIndex + 1) % keys.length
+        : (attentionCursorRef.current + 1) % keys.length;
+    attentionCursorRef.current = nextIndex;
+    const targetKey = keys[nextIndex];
+    const plot = projection.plots.find((item) => item.key === targetKey);
+    if (!plot) return;
+    setSelectedPlotKey(plot.key);
+    cameraHandleRef.current?.panToLogical(plot.anchor.u, plot.anchor.v, 1.85);
+  };
+
+  const handleJumpToNextAttentionStable = useStableCallback(handleJumpToNextAttention);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies Manor palette tokens to document root while /farm route is mounted
   useEffect(() => {
@@ -133,7 +221,7 @@ export function FarmManorPage() {
     };
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Escape and F window keyboard shortcuts while manor page is mounted
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Escape, F (fit), and N (next attention) keyboard shortcuts while manor page is mounted
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -143,6 +231,7 @@ export function FarmManorPage() {
       ) {
         return;
       }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "Escape") {
         if (selectedPlotKey !== null) {
           setSelectedPlotKey(null);
@@ -150,18 +239,20 @@ export function FarmManorPage() {
           setZoomedProjectKey(null);
           cameraHandleRef.current?.fitAll();
         }
-      } else if ((event.key === "f" || event.key === "F") && !event.metaKey && !event.ctrlKey) {
+      } else if (event.key === "f" || event.key === "F") {
         cameraHandleRef.current?.fitAll();
+      } else if (event.key === "n" || event.key === "N") {
+        handleJumpToNextAttentionStable();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedPlotKey, zoomedProjectKey]);
+  }, [handleJumpToNextAttentionStable, selectedPlotKey, zoomedProjectKey]);
 
-  const openThreadPlot = (plot: FarmThreadPlot) => {
+  const openThreadRef = (ref: ScopedThreadRef) => {
     void navigate({
       to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(scopeThreadRef(plot.environmentId, plot.threadId)),
+      params: buildThreadRouteParams(ref),
     });
   };
 
@@ -193,12 +284,21 @@ export function FarmManorPage() {
       return;
     }
     if (plot.kind === "thread") {
-      openThreadPlot(plot);
+      openThreadRef(scopeThreadRef(plot.environmentId, plot.threadId));
       return;
     }
     setZoomedProjectKey(plot.key);
     setSelectedPlotKey(null);
     cameraHandleRef.current?.fitAll();
+  };
+
+  const handleContextMenuPlot = (plot: FarmPlotItem, position: { x: number; y: number }) => {
+    if (plot.kind !== "thread") return;
+    setContextMenuRequest({
+      threadRef: scopeThreadRef(plot.environmentId, plot.threadId),
+      projectCwd: plot.worktreePath,
+      position,
+    });
   };
 
   const handleSelectBuilding = (buildingId: FarmBuildingId) => {
@@ -221,45 +321,29 @@ export function FarmManorPage() {
     }
   };
 
-  const handleJumpToAttention = () => {
-    if (!projection.firstAttentionPlotKey) return;
-    const plot = projection.plots.find((item) => item.key === projection.firstAttentionPlotKey);
-    if (!plot) return;
-    setSelectedPlotKey(plot.key);
-    cameraHandleRef.current?.panToLogical(plot.anchor.u, plot.anchor.v, 1.85);
-  };
-
-  const stageLabel = (stage: FarmPlotStage): string => {
-    switch (stage) {
-      case "attention":
-        return gt`Needs you`;
-      case "wilted":
-        return gt`Failed`;
-      case "working":
-        return gt`Working`;
-      case "ripe":
-        return gt`Ready`;
-      case "sprout":
-        return gt`New`;
-      case "settled":
-        return gt`Settled`;
-    }
-  };
-
   return (
     <SidebarInset className="relative h-dvh overflow-hidden">
+      <FarmContextMenuBridge
+        request={contextMenuRequest}
+        onHandled={() => setContextMenuRequest(null)}
+      />
+
       <FarmCanvas25D
         plots={projection.plots}
         buildings={projection.buildings}
         helpers={projection.helpers}
-        activeWorkCount={projection.telemetry.workingCount}
+        activeWorkCount={activeWorkCount}
         selectedPlotKey={selectedPlot?.key ?? null}
+        selectedPreparingStages={selectedPreparingStages}
         hoveredBuildingId={hoveredBuildingId}
         buildingLabels={buildingLabels}
         emptyPlotLabel={gt`New task`}
+        broadcastMode={broadcastMode}
+        nowIso={nowIso}
         cameraHandleRef={cameraHandleRef}
         onSelectPlot={handleSelectPlot}
         onActivatePlot={handleActivatePlot}
+        onContextMenuPlot={handleContextMenuPlot}
         onSelectBuilding={handleSelectBuilding}
         onHoverBuilding={setHoveredBuildingId}
         onCameraChange={setCameraSnapshot}
@@ -346,27 +430,47 @@ export function FarmManorPage() {
         </div>
 
         <div className="pointer-events-auto farm-plaque flex flex-wrap items-center gap-1 rounded-md px-1.5 py-1">
-          {projection.telemetry.attentionCount + projection.telemetry.wiltedCount > 0 ? (
-            <Button size="xs" variant="warning-outline" onClick={handleJumpToAttention}>
-              <AlertCircleIcon />
-              <span>
-                {projection.telemetry.attentionCount + projection.telemetry.wiltedCount}{" "}
-                <T>needs you</T>
-              </span>
-            </Button>
+          {urgentCount > 0 ? (
+            <SharedTooltipTrigger
+              render={
+                <Button size="xs" variant="warning-outline" onClick={handleJumpToNextAttention}>
+                  <AlertCircleIcon />
+                  <span>
+                    {urgentCount} <T>needs you</T>
+                  </span>
+                </Button>
+              }
+              label={gt`Jump to next plot needing you (N)`}
+              side="bottom"
+            />
           ) : null}
 
-          {projection.telemetry.workingCount > 0 ? (
+          {activeWorkCount > 0 ? (
             <Badge size="default" variant="info">
-              {projection.telemetry.workingCount} <T>working</T>
+              {activeWorkCount} <T>working</T>
             </Badge>
           ) : null}
 
-          {projection.telemetry.ripeCount > 0 ? (
+          {projection.telemetry.ripeUnseenCount > 0 ? (
             <Badge size="default" variant="success">
-              {projection.telemetry.ripeCount} <T>ready</T>
+              {projection.telemetry.ripeUnseenCount} <T>ready</T>
             </Badge>
           ) : null}
+
+          <SharedTooltipTrigger
+            render={
+              <Button
+                size="xs"
+                variant={showSnoozed ? "secondary" : "ghost"}
+                onClick={() => setShowSnoozed((prev) => !prev)}
+              >
+                <ClockIcon />
+                <span>{projection.telemetry.snoozedCount}</span>
+              </Button>
+            }
+            label={showSnoozed ? gt`Hide snoozed threads` : gt`Show snoozed threads`}
+            side="bottom"
+          />
 
           <SharedTooltipTrigger
             render={
@@ -421,6 +525,9 @@ export function FarmManorPage() {
           </Button>
         </div>
       </header>
+
+      {/* Bottom-center 5-second undo plaque synced with T3's global thread undo stack */}
+      <FarmUndoBar />
 
       {/* Bottom-left stone-framed minimap and compact camera strip (buildings live in-world) */}
       <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
@@ -496,239 +603,26 @@ export function FarmManorPage() {
 
       {/* Bottom-right Botanical Field Ledger Plot Inspector Card */}
       {selectedPlot ? (
-        <aside className="farm-ledger absolute right-3 bottom-3 z-20 flex w-80 max-w-sm flex-col gap-3 rounded-lg p-3.5">
-          {selectedPlot.kind === "thread" ? (
-            <ThreadPlotInspector
-              plot={selectedPlot}
-              stageLabel={stageLabel(selectedPlot.stage)}
-              onClose={() => setSelectedPlotKey(null)}
-              onOpen={() => openThreadPlot(selectedPlot)}
-              onToggleSettle={() => {
-                const ref = scopeThreadRef(selectedPlot.environmentId, selectedPlot.threadId);
-                if (selectedPlot.stage === "settled") {
-                  void threadActions.unsettleThread(ref);
-                } else {
-                  void threadActions.settleThread(ref);
-                }
-              }}
-              onTogglePin={() => {
-                const ref = scopeThreadRef(selectedPlot.environmentId, selectedPlot.threadId);
-                if (selectedPlot.isPinned) {
-                  void threadActions.unpinThread(ref);
-                } else {
-                  void threadActions.pinThread(ref);
-                }
-              }}
-              onArchive={() => {
-                const ref = scopeThreadRef(selectedPlot.environmentId, selectedPlot.threadId);
-                void threadActions.archiveThread(ref);
-                setSelectedPlotKey(null);
-              }}
-            />
-          ) : selectedPlot.kind === "project" ? (
-            <ProjectPlotInspector
-              plot={selectedPlot}
-              stageLabel={stageLabel(selectedPlot.stage)}
-              onClose={() => setSelectedPlotKey(null)}
-              onZoomIn={() => {
-                setZoomedProjectKey(selectedPlot.key);
-                setSelectedPlotKey(null);
-                cameraHandleRef.current?.fitAll();
-              }}
-              onNewThread={() => {
-                void handleNewThread(
-                  scopeProjectRef(selectedPlot.environmentId, selectedPlot.projectId),
-                );
-              }}
-              onOpenThread={(threadId) => {
-                void navigate({
-                  to: "/$environmentId/$threadId",
-                  params: buildThreadRouteParams(
-                    scopeThreadRef(selectedPlot.environmentId, threadId),
-                  ),
-                });
-              }}
-            />
-          ) : null}
+        <aside className="farm-ledger absolute right-3 bottom-3 z-20 flex w-84 max-w-sm flex-col gap-2.5 rounded-lg p-3.5">
+          <FarmPlotInspector
+            plot={selectedPlot}
+            nowIso={nowIso}
+            onClose={() => setSelectedPlotKey(null)}
+            onOpenThread={openThreadRef}
+            onZoomProject={(projectKey) => {
+              setZoomedProjectKey(projectKey);
+              setSelectedPlotKey(null);
+              cameraHandleRef.current?.fitAll();
+            }}
+            onNewThreadInProject={(projectPlot) => {
+              void handleNewThread(
+                scopeProjectRef(projectPlot.environmentId, projectPlot.projectId),
+              );
+            }}
+            onPreparingStagesChange={setSelectedPreparingStages}
+          />
         </aside>
       ) : null}
     </SidebarInset>
-  );
-}
-
-function ThreadPlotInspector({
-  plot,
-  stageLabel,
-  onClose,
-  onOpen,
-  onToggleSettle,
-  onTogglePin,
-  onArchive,
-}: {
-  readonly plot: FarmThreadPlot;
-  readonly stageLabel: string;
-  readonly onClose: () => void;
-  readonly onOpen: () => void;
-  readonly onToggleSettle: () => void;
-  readonly onTogglePin: () => void;
-  readonly onArchive: () => void;
-}) {
-  const gt = useGT();
-  return (
-    <>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge size="sm" variant={stageBadgeVariant(plot.stage)}>
-              {stageLabel}
-            </Badge>
-            {plot.isWorktree ? (
-              <Badge size="sm" variant="outline">
-                <GitBranchIcon />
-                <T>Worktree</T>
-              </Badge>
-            ) : null}
-            {plot.pullRequestCount > 0 ? (
-              <Badge size="sm" variant="info">
-                <PullRequestGlyph.pullRequest />
-                {plot.pullRequestCount}
-              </Badge>
-            ) : null}
-          </div>
-          <h2 className="truncate text-sm font-semibold text-foreground">{plot.label}</h2>
-          <p className="truncate text-xs text-muted-foreground">
-            {plot.projectTitle}
-            {plot.branch ? ` · ${plot.branch}` : ""}
-            {plot.modelLabel ? ` · ${plot.modelLabel}` : ""}
-          </p>
-        </div>
-        <Button size="icon-xs" variant="ghost" aria-label={gt`Close inspector`} onClick={onClose}>
-          <XIcon />
-        </Button>
-      </div>
-
-      <div className="flex items-center gap-1.5">
-        <Button size="sm" variant="default" className="flex-1" onClick={onOpen}>
-          <MessageSquareIcon />
-          <span>
-            <T>Open thread</T>
-          </span>
-        </Button>
-
-        <SharedTooltipTrigger
-          render={
-            <Button
-              size="icon-sm"
-              variant="outline"
-              aria-label={plot.stage === "settled" ? gt`Reopen thread` : gt`Settle thread`}
-              onClick={onToggleSettle}
-            >
-              {plot.stage === "settled" ? <RotateCcwIcon /> : <CheckIcon />}
-            </Button>
-          }
-          label={plot.stage === "settled" ? gt`Reopen` : gt`Settle`}
-        />
-
-        <SharedTooltipTrigger
-          render={
-            <Button
-              size="icon-sm"
-              variant="outline"
-              aria-label={plot.isPinned ? gt`Unpin thread` : gt`Pin thread`}
-              onClick={onTogglePin}
-            >
-              {plot.isPinned ? <PinOffIcon /> : <PinIcon />}
-            </Button>
-          }
-          label={plot.isPinned ? gt`Unpin` : gt`Pin`}
-        />
-
-        <SharedTooltipTrigger
-          render={
-            <Button
-              size="icon-sm"
-              variant="ghost-destructive"
-              aria-label={gt`Archive thread`}
-              onClick={onArchive}
-            >
-              <ArchiveIcon />
-            </Button>
-          }
-          label={gt`Archive`}
-        />
-      </div>
-    </>
-  );
-}
-
-function ProjectPlotInspector({
-  plot,
-  stageLabel,
-  onClose,
-  onZoomIn,
-  onNewThread,
-  onOpenThread,
-}: {
-  readonly plot: FarmProjectPlot;
-  readonly stageLabel: string;
-  readonly onClose: () => void;
-  readonly onZoomIn: () => void;
-  readonly onNewThread: () => void;
-  readonly onOpenThread: (threadId: FarmThreadPlot["threadId"]) => void;
-}) {
-  const gt = useGT();
-  const previewThreads = plot.threads.slice(0, 4);
-  return (
-    <>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge size="sm" variant={stageBadgeVariant(plot.stage)}>
-              {stageLabel}
-            </Badge>
-            <Badge size="sm" variant="secondary">
-              {plot.threadCount} <T>threads</T>
-            </Badge>
-          </div>
-          <h2 className="truncate text-sm font-semibold text-foreground">{plot.label}</h2>
-          <p className="truncate text-xs text-muted-foreground">{plot.workspaceRoot}</p>
-        </div>
-        <Button size="icon-xs" variant="ghost" aria-label={gt`Close inspector`} onClick={onClose}>
-          <XIcon />
-        </Button>
-      </div>
-
-      {previewThreads.length > 0 ? (
-        <div className="flex flex-col gap-1 border-y border-border/50 py-2">
-          {previewThreads.map((thread) => (
-            <Button
-              key={thread.id}
-              size="xs"
-              variant="ghost"
-              className="w-full justify-between"
-              onClick={() => onOpenThread(thread.id)}
-            >
-              <span className="truncate">{thread.title}</span>
-              <MessageSquareIcon />
-            </Button>
-          ))}
-        </div>
-      ) : null}
-
-      <div className="flex items-center gap-1.5">
-        <Button size="sm" variant="default" className="flex-1" onClick={onZoomIn}>
-          <ZoomInIcon />
-          <span>
-            <T>Inspect plot</T>
-          </span>
-        </Button>
-        <Button size="sm" variant="outline" onClick={onNewThread}>
-          <PlusIcon />
-          <span>
-            <T>New thread</T>
-          </span>
-        </Button>
-      </div>
-    </>
   );
 }
