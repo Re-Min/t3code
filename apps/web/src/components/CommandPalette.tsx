@@ -83,6 +83,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlugIcon,
+  SproutIcon,
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
@@ -2127,6 +2128,17 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:farm",
+    searchTerms: ["farm", "manor", "garden", "overview", "map", "isometric", "plots"],
+    title: gt`Open farm manor`,
+    icon: <SproutIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/farm" });
+    },
+  });
 
   actionItems.push({
     kind: "action",
