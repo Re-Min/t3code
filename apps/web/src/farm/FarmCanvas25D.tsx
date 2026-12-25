@@ -15,6 +15,7 @@ import {
   type FarmHelperSpriteKey,
   type FarmTreeSpecies,
 } from "./farmSceneMeta";
+import type { FarmChimneyTone, FarmLighthouseTone } from "./farmBuildingTelemetry";
 import type {
   FarmBuildingTelemetry,
   FarmHelperActor,
@@ -57,7 +58,11 @@ interface FarmCanvas25DProps {
   readonly buildings: ReadonlyArray<FarmBuildingTelemetry>;
   readonly helpers: ReadonlyArray<FarmHelperActor>;
   readonly activeWorkCount: number;
+  readonly watermillActivity?: number;
+  readonly lighthouseTone?: FarmLighthouseTone;
+  readonly chimneyTone?: FarmChimneyTone;
   readonly selectedPlotKey: string | null;
+  readonly activeBuildingId?: FarmBuildingId | null;
   readonly multiSelectedKeys?: ReadonlySet<string>;
   readonly transitions?: ReadonlyArray<FarmTransitionEffect>;
   readonly selectedPreparingStages?: number | null;
@@ -471,6 +476,27 @@ function drawPlotGroundMarkers(
     ctx.fillStyle = GROUP_COLOR_HEX[plot.groupColor];
     ctx.fillRect(px + 1, py + 1, 5, 1);
   }
+
+  if (plot.isHostPressureCulprit) {
+    const hx = ux + 12;
+    const hy = uy + 2;
+    const pulse = 0.55 + 0.45 * Math.sin(timeSec * 4.5 + plot.slotIndex);
+    ctx.fillStyle = `rgba(238, 114, 86, ${(0.4 * pulse).toFixed(3)})`;
+    ctx.fillRect(hx - 1, hy - 1, 5, 5);
+    ctx.fillStyle = "#241d22";
+    ctx.fillRect(hx, hy, 3, 3);
+    ctx.fillStyle = "#f2945e";
+    ctx.fillRect(hx + 1, hy + 1, 1, 1);
+  }
+
+  if (plot.hasActiveHandoff) {
+    const mx = ux;
+    const my = uy - 12;
+    const pulse = 0.5 + 0.5 * Math.sin(timeSec * 4.2 + plot.slotIndex);
+    ctx.fillStyle = `rgba(118, 200, 232, ${(0.5 + 0.45 * pulse).toFixed(3)})`;
+    ctx.fillRect(mx - 2, my, 5, 1);
+    ctx.fillRect(mx, my - 2, 1, 5);
+  }
 }
 
 interface FarmBeaconLabels {
@@ -614,7 +640,11 @@ export function FarmCanvas25D({
   buildings,
   helpers,
   activeWorkCount,
+  watermillActivity,
+  lighthouseTone,
+  chimneyTone,
   selectedPlotKey,
+  activeBuildingId,
   multiSelectedKeys,
   transitions,
   selectedPreparingStages,
@@ -654,7 +684,11 @@ export function FarmCanvas25D({
     buildings,
     helpers,
     activeWorkCount,
+    watermillActivity,
+    lighthouseTone,
+    chimneyTone,
     selectedPlotKey,
+    activeBuildingId,
     multiSelectedKeys,
     transitions,
     selectedPreparingStages,
@@ -678,7 +712,11 @@ export function FarmCanvas25D({
       buildings,
       helpers,
       activeWorkCount,
+      watermillActivity,
+      lighthouseTone,
+      chimneyTone,
       selectedPlotKey,
+      activeBuildingId,
       multiSelectedKeys,
       transitions,
       selectedPreparingStages,
@@ -1043,8 +1081,13 @@ export function FarmCanvas25D({
         ctx.fillRect(0, FARM_LOGICAL_HEIGHT - 18, FARM_LOGICAL_WIDTH, 18);
       }
 
-      // 2. Canal & spillway water VFX
-      drawFarmWaterVfx(ctx, timeSec);
+      // 2. Canal, spillway, and 4-tone Pier lighthouse VFX
+      drawFarmWaterVfx(ctx, timeSec, {
+        ...(current.lighthouseTone ? { lighthouseTone: current.lighthouseTone } : {}),
+        ...(current.watermillActivity !== undefined
+          ? { watermillActivity: current.watermillActivity }
+          : {}),
+      });
 
       // 3. Build 2.5D Y-sorted draw queue: plots, CC0 helpers/pets, and 9 hand-pixeled trees
       const drawables: Array<{ readonly sortY: number; readonly draw: () => void }> = [];
@@ -1271,7 +1314,13 @@ export function FarmCanvas25D({
       }
 
       // 5. Pixel-snapped atmosphere, plot-local VFX & one-shot transition effects
-      drawFarmForegroundVfx(ctx, timeSec, vfxEmitters, current.activeWorkCount);
+      drawFarmForegroundVfx(
+        ctx,
+        timeSec,
+        vfxEmitters,
+        current.activeWorkCount,
+        current.chimneyTone ?? "normal",
+      );
       if (current.transitions && current.transitions.length > 0) {
         drawFarmTransitionVfx(ctx, Date.now(), current.transitions);
       }
@@ -1296,6 +1345,7 @@ export function FarmCanvas25D({
 
       // Diegetic stone & parchment hanging signboards anchored above the 4 Manor landmarks
       for (const building of current.buildings) {
+        const isBuildingActive = current.activeBuildingId === building.id;
         const isHovered =
           pointer.hoveredBuilding === building.id || current.hoveredBuildingId === building.id;
         const pos = logicalToScreen(building.u, building.v + building.badgeOffsetY, scale);
@@ -1312,16 +1362,18 @@ export function FarmCanvas25D({
             ? "error"
             : building.statusTone === "warning"
               ? "warning"
-              : "timber";
+              : building.statusTone === "success" && building.id === "post-office"
+                ? "success"
+                : "timber";
         drawManorSignboard(
           ctx,
           pos.sx,
-          pos.sy - (isHovered ? 2 : 0),
+          pos.sy - (isHovered || isBuildingActive ? 2 : 0),
           current.buildingLabels[building.id],
           {
             count: building.count,
             tone,
-            active: isHovered,
+            active: isHovered || isBuildingActive,
             pointer: true,
           },
         );

@@ -31,7 +31,6 @@ import {
   connectionPhaseDotClassName,
   connectionPhasePingClassName,
 } from "~/components/ConnectionStatusDot";
-import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { useSnoozeWakeClock } from "~/components/Sidebar.logic";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -57,6 +56,8 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 import { useThreadSelectionStore } from "~/threadSelectionStore";
 import { useUiStateStore } from "~/uiStateStore";
 import { FarmBatchActionBar } from "./FarmBatchActionBar";
+import { FarmBuildingPopover } from "./FarmBuildingPopover";
+import { useFarmBuildingTelemetry } from "./farmBuildingTelemetry";
 import { FarmCanvas25D, type FarmCameraHandle, type FarmCameraSnapshot } from "./FarmCanvas25D";
 import {
   useFarmLocalServerCountsByThreadKey,
@@ -167,6 +168,7 @@ export function FarmManorPage() {
   const [showSnoozed, setShowSnoozed] = useState(false);
   const [showSettled, setShowSettled] = useState(false);
   const [selectedPlotKey, setSelectedPlotKey] = useState<string | null>(null);
+  const [activeBuildingId, setActiveBuildingId] = useState<FarmBuildingId | null>(null);
   const [selectedPreparingStages, setSelectedPreparingStages] = useState<number | null>(null);
   const [hoveredBuildingId, setHoveredBuildingId] = useState<FarmBuildingId | null>(null);
   const [minimapPreference, setMinimapPreference] = useState<boolean | null>(null);
@@ -188,6 +190,13 @@ export function FarmManorPage() {
   const nowMs = Math.max(Date.parse(nowMinuteIso), snoozeWakeClock);
   const nowIso = Number.isFinite(nowMs) ? new Date(nowMs).toISOString() : nowMinuteIso;
 
+  const buildingTelemetry = useFarmBuildingTelemetry({
+    environments,
+    threads,
+    workflowEnvironmentIds,
+    pullRequestsSupported,
+  });
+
   const projection = projectFarmManor({
     projects,
     threads,
@@ -206,6 +215,7 @@ export function FarmManorPage() {
     pullRequestsSupported,
     workflowsEnabled: workflowEnvironmentIds.length > 0,
     hasMcpFailures,
+    buildingSignals: buildingTelemetry.signals,
   });
 
   const transitionScopeKey = `${environmentFilter}|${granularity}|${zoomedProjectKey ?? ""}|${showSnoozed ? 1 : 0}|${showSettled ? 1 : 0}`;
@@ -295,6 +305,15 @@ export function FarmManorPage() {
     const targetKey = keys[nextIndex];
     const plot = projection.plots.find((item) => item.key === targetKey);
     if (!plot) return;
+    setActiveBuildingId(null);
+    setSelectedPlotKey(plot.key);
+    cameraHandleRef.current?.panToLogical(plot.anchor.u, plot.anchor.v, 1.85);
+  };
+
+  const handleFocusPlotKey = (plotKey: string) => {
+    const plot = projection.plots.find((item) => item.key === plotKey && item.kind !== "empty");
+    if (!plot) return;
+    setActiveBuildingId(null);
     setSelectedPlotKey(plot.key);
     cameraHandleRef.current?.panToLogical(plot.anchor.u, plot.anchor.v, 1.85);
   };
@@ -323,6 +342,8 @@ export function FarmManorPage() {
       if (event.key === "Escape") {
         if (selectedThreadKeys.size > 0 || useThreadSelectionStore.getState().hasSelection()) {
           clearThreadSelection();
+        } else if (activeBuildingId !== null) {
+          setActiveBuildingId(null);
         } else if (selectedPlotKey !== null) {
           setSelectedPlotKey(null);
         } else if (zoomedProjectKey !== null) {
@@ -338,6 +359,7 @@ export function FarmManorPage() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    activeBuildingId,
     clearThreadSelection,
     handleJumpToNextAttentionStable,
     selectedPlotKey,
@@ -380,9 +402,11 @@ export function FarmManorPage() {
       if (!isToggle && !isRange) {
         clearThreadSelection();
         setSelectedPlotKey(null);
+        setActiveBuildingId(null);
       }
       return;
     }
+    setActiveBuildingId(null);
     const anchorKey = selectedPlot?.kind === "thread" ? selectedPlot.key : null;
     if (plot.kind === "thread" && isToggle) {
       toggleThreadSelection(plot.key, anchorKey);
@@ -422,23 +446,8 @@ export function FarmManorPage() {
   };
 
   const handleSelectBuilding = (buildingId: FarmBuildingId) => {
-    switch (buildingId) {
-      case "post-office":
-        void navigate({
-          to: "/pull-requests",
-          search: readPullRequestListPreferences(),
-        });
-        return;
-      case "watermill":
-        void navigate({ to: "/workflows" });
-        return;
-      case "pier":
-        void navigate({ to: "/settings/connections" });
-        return;
-      case "tool-shed":
-        void navigate({ to: "/settings" });
-        return;
-    }
+    setSelectedPlotKey(null);
+    setActiveBuildingId((current) => (current === buildingId ? null : buildingId));
   };
 
   return (
@@ -453,7 +462,13 @@ export function FarmManorPage() {
         buildings={projection.buildings}
         helpers={projection.helpers}
         activeWorkCount={activeWorkCount}
+        watermillActivity={
+          activeWorkCount + buildingTelemetry.signals.watermill.activeAutomationCount
+        }
+        lighthouseTone={buildingTelemetry.signals.pier.lighthouseTone}
+        chimneyTone={buildingTelemetry.signals.toolShed.chimneyTone}
         selectedPlotKey={selectedPlot?.key ?? null}
+        activeBuildingId={activeBuildingId}
         multiSelectedKeys={selectedThreadKeys}
         selectedPreparingStages={selectedPreparingStages}
         hoveredBuildingId={hoveredBuildingId}
@@ -653,7 +668,7 @@ export function FarmManorPage() {
         selectedThreads={selectedBatchThreads}
         nowIso={nowIso}
         hasUndoNotice={hasUndoNotice}
-        hasInspector={selectedPlot !== null}
+        hasInspector={selectedPlot !== null || activeBuildingId !== null}
         onClear={clearThreadSelection}
       />
       <FarmUndoBar />
@@ -730,8 +745,37 @@ export function FarmManorPage() {
         </div>
       </div>
 
-      {/* Bottom-right Botanical Field Ledger Plot Inspector Card */}
-      {selectedPlot ? (
+      {/* Bottom-right Plan A Manor Building Popover or Botanical Field Ledger Plot Inspector */}
+      {activeBuildingId !== null ? (
+        <aside
+          data-farm-building-popover={activeBuildingId}
+          className="farm-ledger absolute right-3 bottom-3 z-20 flex w-88 max-w-sm flex-col gap-2.5 rounded-lg p-3.5"
+        >
+          <FarmBuildingPopover
+            key={activeBuildingId}
+            buildingId={activeBuildingId}
+            signals={buildingTelemetry.signals}
+            environments={environments}
+            environmentFilter={environmentFilter}
+            threads={threads}
+            workflowSnapshotsByEnv={buildingTelemetry.workflowSnapshotsByEnv}
+            scheduledTasksByEnv={buildingTelemetry.scheduledTasksByEnv}
+            hostPressureByEnv={buildingTelemetry.hostPressureByEnv}
+            providersByEnv={buildingTelemetry.providersByEnv}
+            mcpFailures={buildingTelemetry.mcpFailures}
+            desktopUpdate={buildingTelemetry.desktopUpdate}
+            providerUpdateCandidates={buildingTelemetry.providerUpdateCandidates}
+            portForwards={buildingTelemetry.portForwards}
+            pullRequestsSupported={pullRequestsSupported}
+            broadcastMode={broadcastMode}
+            nowIso={nowIso}
+            onClose={() => setActiveBuildingId(null)}
+            onOpenThread={openThreadRef}
+            onFocusPlotKey={handleFocusPlotKey}
+            onSetEnvironmentFilter={setEnvironmentFilter}
+          />
+        </aside>
+      ) : selectedPlot ? (
         <aside className="farm-ledger absolute right-3 bottom-3 z-20 flex w-84 max-w-sm flex-col gap-2.5 rounded-lg p-3.5">
           <FarmPlotInspector
             plot={selectedPlot}

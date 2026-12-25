@@ -18,6 +18,7 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/base
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectIconColor } from "@t3tools/contracts/project";
 import type { EnvironmentPresentation } from "../state/environments";
+import type { FarmBuildingBadgeTone, FarmBuildingSignals } from "./farmBuildingTelemetry";
 import {
   FARM_BUILDINGS,
   FARM_HELPER_WALK_POINTS,
@@ -104,6 +105,8 @@ export interface FarmPlotBase {
   readonly localServerCount: number;
   readonly runningTerminalCount: number;
   readonly linkedIssueCount: number;
+  readonly isHostPressureCulprit: boolean;
+  readonly hasActiveHandoff: boolean;
   readonly workingStartedAt: string | null;
   readonly updatedAt: string | null;
 }
@@ -157,7 +160,7 @@ export interface FarmBuildingTelemetry {
   readonly hitRadiusY: number;
   readonly badgeOffsetY: number;
   readonly count: number;
-  readonly statusTone: "normal" | "active" | "warning" | "error";
+  readonly statusTone: FarmBuildingBadgeTone;
   readonly enabled: boolean;
 }
 
@@ -228,6 +231,7 @@ export interface ProjectFarmManorInput {
   readonly pullRequestsSupported: boolean;
   readonly workflowsEnabled: boolean;
   readonly hasMcpFailures: boolean;
+  readonly buildingSignals?: FarmBuildingSignals;
 }
 
 const RIPE_CROPS: ReadonlyArray<FarmCropSpriteKey> = [
@@ -571,6 +575,8 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
     input.localServerCountByThreadKey ?? new Map<string, number>();
   const runningTerminalCountByThreadKey =
     input.runningTerminalCountByThreadKey ?? new Map<string, number>();
+  const hotThreadKeys = input.buildingSignals?.hotThreadKeys ?? new Set<string>();
+  const handoffThreadKeys = input.buildingSignals?.handoffThreadKeys ?? new Set<string>();
   const localLastVisited = input.localLastVisitedAtByThreadId;
 
   const envLabelById = new Map<EnvironmentId, string>();
@@ -785,6 +791,8 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         localServerCount: localServerCountByThreadKey.get(tKey) ?? 0,
         runningTerminalCount: runningTerminalCountByThreadKey.get(tKey) ?? 0,
         linkedIssueCount: thread.issues?.length ?? 0,
+        isHostPressureCulprit: hotThreadKeys.has(tKey),
+        hasActiveHandoff: handoffThreadKeys.has(tKey),
         workingStartedAt: classified.workingStartedAt,
         hasUnseenCompletion: classified.hasUnseenCompletion,
         isWokeUnseen: classified.isWokeUnseen,
@@ -840,6 +848,8 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       let pLocalServers = 0;
       let pRunningTerminals = 0;
       let pLinkedIssues = 0;
+      let hasHotCulprit = false;
+      let hasActiveHandoff = false;
       let hasWorktree = false;
       let hasPinned = project.pinnedAt != null;
       let hasDraft = false;
@@ -860,6 +870,8 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         pLocalServers += localServerCountByThreadKey.get(tKey) ?? 0;
         pRunningTerminals += runningTerminalCountByThreadKey.get(tKey) ?? 0;
         pLinkedIssues += thread.issues?.length ?? 0;
+        if (hotThreadKeys.has(tKey)) hasHotCulprit = true;
+        if (handoffThreadKeys.has(tKey)) hasActiveHandoff = true;
         if (thread.worktreePath !== null) hasWorktree = true;
         if (thread.pinnedAt !== null) hasPinned = true;
         if (unsentDraftKeys.has(tKey)) hasDraft = true;
@@ -945,6 +957,8 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         pLocalServers,
         pRunningTerminals,
         pLinkedIssues,
+        hasHotCulprit,
+        hasActiveHandoff,
         hasWorktree,
         hasPinned,
         hasDraft,
@@ -1001,6 +1015,8 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         localServerCount: entry.pLocalServers,
         runningTerminalCount: entry.pRunningTerminals,
         linkedIssueCount: entry.pLinkedIssues,
+        isHostPressureCulprit: entry.hasHotCulprit,
+        hasActiveHandoff: entry.hasActiveHandoff,
         workingStartedAt: entry.earliestWorkingStart,
         threadCount: entry.sortedThreads.length,
         workingCount: entry.pWorking,
@@ -1057,6 +1073,8 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       localServerCount: 0,
       runningTerminalCount: 0,
       linkedIssueCount: 0,
+      isHostPressureCulprit: false,
+      hasActiveHandoff: false,
       workingStartedAt: null,
       updatedAt: null,
     });
@@ -1137,40 +1155,49 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
     });
   }
 
+  const signals = input.buildingSignals;
   const buildings: FarmBuildingTelemetry[] = FARM_BUILDINGS.map((anchor) => {
     switch (anchor.id) {
       case "post-office":
-        return {
-          ...anchor,
-          count: pullRequestCount,
-          statusTone: pullRequestCount > 0 ? "active" : "normal",
-          enabled: input.pullRequestsSupported,
-        };
+        return signals
+          ? { ...anchor, ...signals.postOffice }
+          : {
+              ...anchor,
+              count: pullRequestCount,
+              statusTone: pullRequestCount > 0 ? "active" : "normal",
+              enabled: input.pullRequestsSupported,
+            };
       case "watermill":
-        return {
-          ...anchor,
-          count: workflowThreadCount,
-          statusTone: workflowThreadCount > 0 ? "active" : "normal",
-          enabled: input.workflowsEnabled,
-        };
+        return signals
+          ? { ...anchor, ...signals.watermill }
+          : {
+              ...anchor,
+              count: workflowThreadCount,
+              statusTone: workflowThreadCount > 0 ? "active" : "normal",
+              enabled: input.workflowsEnabled,
+            };
       case "pier":
-        return {
-          ...anchor,
-          count: connectedEnvironments,
-          statusTone: hasConnectionError
-            ? "error"
-            : connectedEnvironments < input.environments.length
-              ? "warning"
-              : "active",
-          enabled: true,
-        };
+        return signals
+          ? { ...anchor, ...signals.pier }
+          : {
+              ...anchor,
+              count: connectedEnvironments,
+              statusTone: hasConnectionError
+                ? "error"
+                : connectedEnvironments < input.environments.length
+                  ? "warning"
+                  : "active",
+              enabled: true,
+            };
       case "tool-shed":
-        return {
-          ...anchor,
-          count: input.hasMcpFailures ? 1 : 0,
-          statusTone: input.hasMcpFailures ? "warning" : "normal",
-          enabled: true,
-        };
+        return signals
+          ? { ...anchor, ...signals.toolShed }
+          : {
+              ...anchor,
+              count: input.hasMcpFailures ? 1 : 0,
+              statusTone: input.hasMcpFailures ? "warning" : "normal",
+              enabled: true,
+            };
     }
   });
 
