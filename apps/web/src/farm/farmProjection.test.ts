@@ -474,4 +474,73 @@ describe("farmProjection Phase 1 canonical 17-state model", () => {
     expect(projectOverview.plots[0]?.stage).toBe("input");
     expect(projectOverview.buildings.find((b) => b.id === "tool-shed")?.statusTone).toBe("warning");
   });
+
+  it("propagates Phase 2 localServerCount, runningTerminalCount, and linkedIssueCount onto thread and project plots", () => {
+    const projects = [makeProject(PROJ_A, "Alpha")];
+    const t1 = makeThread("srv-1", PROJ_A, {
+      issues: [
+        {
+          tracker: "github",
+          host: "github.com",
+          scope: "org/repo",
+          key: "101",
+          displayKey: "#101",
+          title: "Fix manor lantern",
+          url: "https://github.com/org/repo/issues/101",
+          source: "manual",
+          linkedAt: NOW,
+        } as never,
+      ],
+    });
+    const t2 = makeThread("srv-2", PROJ_A);
+    const key1 = scopedThreadKey({ environmentId: ENV_LOCAL, threadId: t1.id });
+    const key2 = scopedThreadKey({ environmentId: ENV_LOCAL, threadId: t2.id });
+    const serverCounts = new Map<string, number>([
+      [key1, 2],
+      [key2, 1],
+    ]);
+    const terminalCounts = new Map<string, number>([[key1, 3]]);
+
+    const threadView = projectFarmManor({
+      projects,
+      threads: [t1, t2],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      zoomedProjectKey: null,
+      showSettled: false,
+      localServerCountByThreadKey: serverCounts,
+      runningTerminalCountByThreadKey: terminalCounts,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+
+    const p1 = threadView.plots.find((p) => p.kind === "thread" && p.threadId === t1.id);
+    expect(p1?.localServerCount).toBe(2);
+    expect(p1?.runningTerminalCount).toBe(3);
+    expect(p1?.linkedIssueCount).toBe(1);
+
+    const projectView = projectFarmManor({
+      projects,
+      threads: [t1, t2],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "projects",
+      zoomedProjectKey: null,
+      showSettled: false,
+      localServerCountByThreadKey: serverCounts,
+      runningTerminalCountByThreadKey: terminalCounts,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+
+    const projPlot = projectView.plots.find((p) => p.kind === "project");
+    expect(projPlot?.localServerCount).toBe(3);
+    expect(projPlot?.runningTerminalCount).toBe(3);
+    expect(projPlot?.linkedIssueCount).toBe(1);
+  });
 });

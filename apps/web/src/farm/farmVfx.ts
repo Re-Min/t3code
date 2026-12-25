@@ -1,3 +1,5 @@
+import type { FarmTransitionEffect } from "./farmTransitions";
+
 export type FarmVfxEmitterKind =
   | "approval"
   | "action"
@@ -208,5 +210,110 @@ export function drawFarmForegroundVfx(
     const ly = Math.round(90 + i * 74 + Math.sin(timeSec * 1.4 + i * 2.1) * 14 + t * 42);
     ctx.fillStyle = "rgba(176, 188, 120, 0.55)";
     ctx.fillRect(lx, ly, 2, 1);
+  }
+}
+
+/** Pixel-snapped one-shot transition effects (harvest burst, couriers, alerts, wake ripples). */
+export function drawFarmTransitionVfx(
+  ctx: CanvasRenderingContext2D,
+  nowMs: number,
+  transitions: ReadonlyArray<FarmTransitionEffect>,
+): void {
+  for (const fx of transitions) {
+    const age = nowMs - fx.startedAtMs;
+    if (age < 0 || age > fx.durationMs) continue;
+    const t = age / fx.durationMs;
+    const inv = 1 - t;
+    const ux = Math.round(fx.toU);
+    const uy = Math.round(fx.toV);
+
+    switch (fx.kind) {
+      case "harvest_burst": {
+        for (let i = 0; i < 12; i += 1) {
+          const angle = (i / 12) * Math.PI * 2 + 0.25;
+          const speed = 10 + (i % 3) * 5;
+          const dx = Math.round(Math.cos(angle) * speed * t);
+          const dy = Math.round(Math.sin(angle) * speed * 0.5 * t - Math.sin(t * Math.PI) * 14);
+          ctx.fillStyle =
+            i % 3 === 0
+              ? `rgba(255, 246, 206, ${(inv * 0.95).toFixed(3)})`
+              : `rgba(246, 210, 96, ${(inv * 0.92).toFixed(3)})`;
+          ctx.fillRect(ux + dx, uy - 6 + dy, t < 0.65 ? 2 : 1, t < 0.65 ? 2 : 1);
+        }
+        break;
+      }
+      case "alert_pop":
+      case "wake_ripple": {
+        const halfW = 14 + t * 14;
+        const halfH = halfW * 0.5;
+        const color =
+          fx.tone === "info"
+            ? `rgba(118, 200, 232, ${(inv * 0.88).toFixed(3)})`
+            : fx.tone === "dew"
+              ? `rgba(220, 244, 255, ${(inv * 0.9).toFixed(3)})`
+              : `rgba(236, 120, 96, ${(inv * 0.9).toFixed(3)})`;
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(ux, Math.round(uy - halfH));
+        ctx.lineTo(Math.round(ux + halfW), uy);
+        ctx.lineTo(ux, Math.round(uy + halfH));
+        ctx.lineTo(Math.round(ux - halfW), uy);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.restore();
+        break;
+      }
+      case "guest_courier":
+      case "pr_courier": {
+        const sx = fx.fromU ?? ux;
+        const sy = fx.fromV ?? uy;
+        const flyT = Math.min(1, t / 0.78);
+        const cx = sx + (fx.toU - sx) * flyT;
+        const cy = sy + (fx.toV - sy) * flyT - Math.sin(flyT * Math.PI) * 26;
+        const rgb =
+          fx.tone === "success"
+            ? "116, 214, 152"
+            : fx.tone === "coral"
+              ? "236, 120, 96"
+              : "246, 204, 104";
+        if (t < 0.8) {
+          for (let trail = 2; trail >= 0; trail -= 1) {
+            const tt = Math.max(0, flyT - trail * 0.06);
+            const tx = Math.round(sx + (fx.toU - sx) * tt);
+            const ty = Math.round(sy + (fx.toV - sy) * tt - Math.sin(tt * Math.PI) * 26);
+            ctx.fillStyle = `rgba(${rgb}, ${(trail === 0 ? 0.95 : 0.45 / trail).toFixed(3)})`;
+            ctx.fillRect(tx - 1, ty - 1, trail === 0 ? 3 : 2, trail === 0 ? 3 : 2);
+          }
+        } else {
+          const arrivalInv = (1 - t) / 0.22;
+          ctx.fillStyle = `rgba(${rgb}, ${(arrivalInv * 0.9).toFixed(3)})`;
+          ctx.fillRect(Math.round(cx) - 3, Math.round(cy), 7, 1);
+          ctx.fillRect(Math.round(cx), Math.round(cy) - 3, 1, 7);
+        }
+        break;
+      }
+      case "wilt_puff": {
+        for (let i = 0; i < 5; i += 1) {
+          const dx = Math.round((i - 2) * (2 + t * 3));
+          const dy = Math.round(-4 - t * 10 - (i % 2) * 2);
+          ctx.fillStyle = `rgba(168, 92, 76, ${(inv * 0.72).toFixed(3)})`;
+          ctx.fillRect(ux + dx, uy + dy, 2, 1);
+        }
+        break;
+      }
+      case "watermill_surge": {
+        for (let i = 0; i < 14; i += 1) {
+          const dropT = (t * 1.4 + i / 14) % 1;
+          const spread = ((i * 29) % 13) - 6;
+          const px = Math.round(ux - dropT * 26 + spread);
+          const py = Math.round(uy + dropT * 20);
+          ctx.fillStyle = `rgba(236, 252, 252, ${(inv * 0.92).toFixed(3)})`;
+          ctx.fillRect(px, py, 2, 1);
+        }
+        break;
+      }
+    }
   }
 }

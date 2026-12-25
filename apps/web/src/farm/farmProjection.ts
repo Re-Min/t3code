@@ -101,6 +101,9 @@ export interface FarmPlotBase {
   readonly usageLimitResetAt: string | null;
   readonly isAutoResumingLimit: boolean;
   readonly runningSubagentCount: number;
+  readonly localServerCount: number;
+  readonly runningTerminalCount: number;
+  readonly linkedIssueCount: number;
   readonly workingStartedAt: string | null;
   readonly updatedAt: string | null;
 }
@@ -218,6 +221,8 @@ export interface ProjectFarmManorInput {
   readonly showSnoozed?: boolean;
   readonly delegatedUnderParent?: ReadonlySet<string>;
   readonly unsentDraftKeys?: ReadonlySet<string>;
+  readonly localServerCountByThreadKey?: ReadonlyMap<string, number>;
+  readonly runningTerminalCountByThreadKey?: ReadonlyMap<string, number>;
   readonly localLastVisitedAtByThreadId?: Readonly<Record<string, string>>;
   readonly now?: string;
   readonly pullRequestsSupported: boolean;
@@ -562,6 +567,10 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
   const showSnoozed = input.showSnoozed === true;
   const delegatedUnderParent = input.delegatedUnderParent ?? new Set<string>();
   const unsentDraftKeys = input.unsentDraftKeys ?? new Set<string>();
+  const localServerCountByThreadKey =
+    input.localServerCountByThreadKey ?? new Map<string, number>();
+  const runningTerminalCountByThreadKey =
+    input.runningTerminalCountByThreadKey ?? new Map<string, number>();
   const localLastVisited = input.localLastVisitedAtByThreadId;
 
   const envLabelById = new Map<EnvironmentId, string>();
@@ -773,6 +782,9 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
           thread.runtime?.usageLimitResetAt ?? thread.limitRecovery?.resetAt ?? null,
         isAutoResumingLimit: classified.isAutoResumingLimit,
         runningSubagentCount: thread.runningSubagentCount ?? 0,
+        localServerCount: localServerCountByThreadKey.get(tKey) ?? 0,
+        runningTerminalCount: runningTerminalCountByThreadKey.get(tKey) ?? 0,
+        linkedIssueCount: thread.issues?.length ?? 0,
         workingStartedAt: classified.workingStartedAt,
         hasUnseenCompletion: classified.hasUnseenCompletion,
         isWokeUnseen: classified.isWokeUnseen,
@@ -825,6 +837,9 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       let pPrCount = 0;
       let pGuestCount = 0;
       let pSubagents = 0;
+      let pLocalServers = 0;
+      let pRunningTerminals = 0;
+      let pLinkedIssues = 0;
       let hasWorktree = false;
       let hasPinned = project.pinnedAt != null;
       let hasDraft = false;
@@ -842,6 +857,9 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         pPrCount += classified.pullRequestCount;
         pGuestCount += thread.pendingGuestMessageCount ?? 0;
         pSubagents += thread.runningSubagentCount ?? 0;
+        pLocalServers += localServerCountByThreadKey.get(tKey) ?? 0;
+        pRunningTerminals += runningTerminalCountByThreadKey.get(tKey) ?? 0;
+        pLinkedIssues += thread.issues?.length ?? 0;
         if (thread.worktreePath !== null) hasWorktree = true;
         if (thread.pinnedAt !== null) hasPinned = true;
         if (unsentDraftKeys.has(tKey)) hasDraft = true;
@@ -924,6 +942,9 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         pPrCount,
         pGuestCount,
         pSubagents,
+        pLocalServers,
+        pRunningTerminals,
+        pLinkedIssues,
         hasWorktree,
         hasPinned,
         hasDraft,
@@ -977,6 +998,9 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         usageLimitResetAt: null,
         isAutoResumingLimit: false,
         runningSubagentCount: entry.pSubagents,
+        localServerCount: entry.pLocalServers,
+        runningTerminalCount: entry.pRunningTerminals,
+        linkedIssueCount: entry.pLinkedIssues,
         workingStartedAt: entry.earliestWorkingStart,
         threadCount: entry.sortedThreads.length,
         workingCount: entry.pWorking,
@@ -1030,6 +1054,9 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       usageLimitResetAt: null,
       isAutoResumingLimit: false,
       runningSubagentCount: 0,
+      localServerCount: 0,
+      runningTerminalCount: 0,
+      linkedIssueCount: 0,
       workingStartedAt: null,
       updatedAt: null,
     });

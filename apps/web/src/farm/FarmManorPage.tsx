@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
@@ -49,12 +54,25 @@ import { useEnvironments, usePullRequestsSupported } from "~/state/environments"
 import { hasMcpFailuresAtom } from "~/state/presentation";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { buildThreadRouteParams } from "~/threadRoutes";
+import { useThreadSelectionStore } from "~/threadSelectionStore";
 import { useUiStateStore } from "~/uiStateStore";
+import { FarmBatchActionBar } from "./FarmBatchActionBar";
 import { FarmCanvas25D, type FarmCameraHandle, type FarmCameraSnapshot } from "./FarmCanvas25D";
+import {
+  useFarmLocalServerCountsByThreadKey,
+  useFarmRunningTerminalCountsByThreadKey,
+} from "./farmLiveTelemetry";
 import { FarmMinimap } from "./FarmMinimap";
 import { FarmPlotInspector } from "./FarmPlotInspector";
-import { projectFarmManor, type FarmGranularity, type FarmPlotItem } from "./farmProjection";
+import {
+  projectFarmManor,
+  type FarmGranularity,
+  type FarmManorProjection,
+  type FarmPlotItem,
+  type FarmThreadPlot,
+} from "./farmProjection";
 import type { FarmBuildingId } from "./farmSceneMeta";
+import { detectFarmTransitions, type FarmTransitionEffect } from "./farmTransitions";
 
 const UNDO_SUMMARY = {
   Settled: ({ count }: { count: number }) =>
@@ -130,6 +148,18 @@ export function FarmManorPage() {
   const nowMinuteIso = useNowMinute();
   const snoozeWakeClock = useSnoozeWakeClock(threads);
   const handleNewThread = useNewThreadHandler();
+  const hasUndoNotice = useThreadUndoNotice((state) => state.notice !== null);
+  const selectedThreadKeys = useThreadSelectionStore((s) => s.selectedThreadKeys);
+  const toggleThreadSelection = useThreadSelectionStore((s) => s.toggleThread);
+  const rangeSelectTo = useThreadSelectionStore((s) => s.rangeSelectTo);
+  const clearThreadSelection = useThreadSelectionStore((s) => s.clearSelection);
+
+  const connectedEnvironmentIds = environments
+    .filter((env) => env.connection.phase === "connected")
+    .map((env) => env.environmentId);
+  const localServerCountByThreadKey = useFarmLocalServerCountsByThreadKey(connectedEnvironmentIds);
+  const runningTerminalCountByThreadKey =
+    useFarmRunningTerminalCountsByThreadKey(connectedEnvironmentIds);
 
   const [environmentFilter, setEnvironmentFilter] = useState<EnvironmentId | "all">("all");
   const [granularity, setGranularity] = useState<FarmGranularity>("auto");
@@ -141,6 +171,7 @@ export function FarmManorPage() {
   const [hoveredBuildingId, setHoveredBuildingId] = useState<FarmBuildingId | null>(null);
   const [minimapPreference, setMinimapPreference] = useState<boolean | null>(null);
   const [cameraSnapshot, setCameraSnapshot] = useState<FarmCameraSnapshot | null>(null);
+  const [transitions, setTransitions] = useState<ReadonlyArray<FarmTransitionEffect>>([]);
   const [contextMenuRequest, setContextMenuRequest] = useState<{
     readonly threadRef: ScopedThreadRef;
     readonly projectCwd: string | null;
@@ -149,6 +180,10 @@ export function FarmManorPage() {
 
   const cameraHandleRef = useRef<FarmCameraHandle | null>(null);
   const attentionCursorRef = useRef<number>(-1);
+  const prevProjectionRef = useRef<{
+    readonly scopeKey: string;
+    readonly projection: FarmManorProjection;
+  } | null>(null);
 
   const nowMs = Math.max(Date.parse(nowMinuteIso), snoozeWakeClock);
   const nowIso = Number.isFinite(nowMs) ? new Date(nowMs).toISOString() : nowMinuteIso;
@@ -165,11 +200,64 @@ export function FarmManorPage() {
     delegatedUnderParent,
     unsentDraftKeys,
     localLastVisitedAtByThreadId,
+    localServerCountByThreadKey,
+    runningTerminalCountByThreadKey,
     now: nowIso,
     pullRequestsSupported,
     workflowsEnabled: workflowEnvironmentIds.length > 0,
     hasMcpFailures,
   });
+
+  const transitionScopeKey = `${environmentFilter}|${granularity}|${zoomedProjectKey ?? ""}|${showSnoozed ? 1 : 0}|${showSettled ? 1 : 0}`;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- diffs consecutive projections into short-lived canvas transition VFX bursts without mutating refs during render
+  useEffect(() => {
+    const previous = prevProjectionRef.current;
+    prevProjectionRef.current = { scopeKey: transitionScopeKey, projection };
+    if (!previous || previous.scopeKey !== transitionScopeKey) {
+      return;
+    }
+    const effectNowMs = Date.now();
+    const emitted = detectFarmTransitions(previous.projection, projection, {
+      nowMs: effectNowMs,
+      visible: document.visibilityState === "visible",
+    });
+    if (emitted.length === 0) return;
+    setTransitions((current) => [
+      ...current.filter((item) => item.startedAtMs + item.durationMs > effectNowMs),
+      ...emitted,
+    ]);
+  }, [projection, transitionScopeKey]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes expired transition VFX bursts once their animations complete
+  useEffect(() => {
+    if (transitions.length === 0) return;
+    let latestEndMs = 0;
+    for (const item of transitions) {
+      latestEndMs = Math.max(latestEndMs, item.startedAtMs + item.durationMs);
+    }
+    const delayMs = Math.max(32, latestEndMs - Date.now() + 40);
+    const timer = window.setTimeout(() => {
+      const now = Date.now();
+      setTransitions((current) =>
+        current.filter((item) => item.startedAtMs + item.durationMs > now),
+      );
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [transitions]);
+
+  const threadByKey = new Map<string, EnvironmentThreadShell>();
+  for (const thread of threads) {
+    threadByKey.set(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)), thread);
+  }
+  const selectedBatchThreads: EnvironmentThreadShell[] = [];
+  for (const key of selectedThreadKeys) {
+    const thread = threadByKey.get(key);
+    if (thread) selectedBatchThreads.push(thread);
+  }
+  const orderedThreadPlotKeys = projection.plots
+    .filter((plot): plot is FarmThreadPlot => plot.kind === "thread")
+    .map((plot) => plot.key);
 
   const selectedPlot =
     selectedPlotKey !== null
@@ -233,7 +321,9 @@ export function FarmManorPage() {
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "Escape") {
-        if (selectedPlotKey !== null) {
+        if (selectedThreadKeys.size > 0 || useThreadSelectionStore.getState().hasSelection()) {
+          clearThreadSelection();
+        } else if (selectedPlotKey !== null) {
           setSelectedPlotKey(null);
         } else if (zoomedProjectKey !== null) {
           setZoomedProjectKey(null);
@@ -247,7 +337,13 @@ export function FarmManorPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleJumpToNextAttentionStable, selectedPlotKey, zoomedProjectKey]);
+  }, [
+    clearThreadSelection,
+    handleJumpToNextAttentionStable,
+    selectedPlotKey,
+    selectedThreadKeys.size,
+    zoomedProjectKey,
+  ]);
 
   const openThreadRef = (ref: ScopedThreadRef) => {
     void navigate({
@@ -270,11 +366,35 @@ export function FarmManorPage() {
     openCommandPalette({ open: "new-thread-in" });
   };
 
-  const handleSelectPlot = (plot: FarmPlotItem | null) => {
+  const handleSelectPlot = (
+    plot: FarmPlotItem | null,
+    modifiers?: {
+      readonly metaKey: boolean;
+      readonly ctrlKey: boolean;
+      readonly shiftKey: boolean;
+    },
+  ) => {
+    const isToggle = Boolean(modifiers?.metaKey || modifiers?.ctrlKey);
+    const isRange = Boolean(modifiers?.shiftKey);
     if (!plot || plot.kind === "empty") {
-      setSelectedPlotKey(null);
+      if (!isToggle && !isRange) {
+        clearThreadSelection();
+        setSelectedPlotKey(null);
+      }
       return;
     }
+    const anchorKey = selectedPlot?.kind === "thread" ? selectedPlot.key : null;
+    if (plot.kind === "thread" && isToggle) {
+      toggleThreadSelection(plot.key, anchorKey);
+      setSelectedPlotKey(plot.key);
+      return;
+    }
+    if (plot.kind === "thread" && isRange) {
+      rangeSelectTo(plot.key, orderedThreadPlotKeys, anchorKey);
+      setSelectedPlotKey(plot.key);
+      return;
+    }
+    clearThreadSelection();
     setSelectedPlotKey(plot.key);
   };
 
@@ -334,11 +454,13 @@ export function FarmManorPage() {
         helpers={projection.helpers}
         activeWorkCount={activeWorkCount}
         selectedPlotKey={selectedPlot?.key ?? null}
+        multiSelectedKeys={selectedThreadKeys}
         selectedPreparingStages={selectedPreparingStages}
         hoveredBuildingId={hoveredBuildingId}
         buildingLabels={buildingLabels}
         emptyPlotLabel={gt`New task`}
         broadcastMode={broadcastMode}
+        transitions={transitions}
         nowIso={nowIso}
         cameraHandleRef={cameraHandleRef}
         onSelectPlot={handleSelectPlot}
@@ -526,7 +648,14 @@ export function FarmManorPage() {
         </div>
       </header>
 
-      {/* Bottom-center 5-second undo plaque synced with T3's global thread undo stack */}
+      {/* Bottom-center multi-select batch toolbar & 5-second undo plaque */}
+      <FarmBatchActionBar
+        selectedThreads={selectedBatchThreads}
+        nowIso={nowIso}
+        hasUndoNotice={hasUndoNotice}
+        hasInspector={selectedPlot !== null}
+        onClear={clearThreadSelection}
+      />
       <FarmUndoBar />
 
       {/* Bottom-left stone-framed minimap and compact camera strip (buildings live in-world) */}

@@ -23,10 +23,12 @@ import type {
 } from "./farmProjection";
 import {
   drawFarmForegroundVfx,
+  drawFarmTransitionVfx,
   drawFarmWaterVfx,
   type FarmVfxEmitterKind,
   type FarmVfxPlotEmitter,
 } from "./farmVfx";
+import type { FarmTransitionEffect } from "./farmTransitions";
 
 export interface FarmCameraSnapshot {
   readonly viewLeft: number;
@@ -56,6 +58,8 @@ interface FarmCanvas25DProps {
   readonly helpers: ReadonlyArray<FarmHelperActor>;
   readonly activeWorkCount: number;
   readonly selectedPlotKey: string | null;
+  readonly multiSelectedKeys?: ReadonlySet<string>;
+  readonly transitions?: ReadonlyArray<FarmTransitionEffect>;
   readonly selectedPreparingStages?: number | null;
   readonly hoveredBuildingId: FarmBuildingId | null;
   readonly buildingLabels: Readonly<Record<FarmBuildingId, string>>;
@@ -63,7 +67,14 @@ interface FarmCanvas25DProps {
   readonly broadcastMode: boolean;
   readonly nowIso: string;
   readonly cameraHandleRef: React.MutableRefObject<FarmCameraHandle | null>;
-  readonly onSelectPlot: (plot: FarmPlotItem | null) => void;
+  readonly onSelectPlot: (
+    plot: FarmPlotItem | null,
+    modifiers?: {
+      readonly metaKey: boolean;
+      readonly ctrlKey: boolean;
+      readonly shiftKey: boolean;
+    },
+  ) => void;
   readonly onActivatePlot: (plot: FarmPlotItem) => void;
   readonly onContextMenuPlot?: (plot: FarmPlotItem, position: { x: number; y: number }) => void;
   readonly onSelectBuilding: (buildingId: FarmBuildingId) => void;
@@ -397,8 +408,12 @@ function computePatrolPosition(
   };
 }
 
-/** Draws up to 4 corner pixel markers (pin, PR health, unsent draft, group peg) on a bed. */
-function drawPlotGroundMarkers(ctx: CanvasRenderingContext2D, plot: FarmPlotItem): void {
+/** Draws corner pixel markers (pin, PR health, draft, group peg, dev-server lantern) on a bed. */
+function drawPlotGroundMarkers(
+  ctx: CanvasRenderingContext2D,
+  plot: FarmPlotItem,
+  timeSec: number,
+): void {
   if (plot.kind === "empty") return;
   const ux = Math.round(plot.anchor.u);
   const uy = Math.round(plot.anchor.v);
@@ -421,6 +436,20 @@ function drawPlotGroundMarkers(ctx: CanvasRenderingContext2D, plot: FarmPlotItem
     ctx.fillRect(px, py, 5, 5);
     ctx.fillStyle = prHealthHex(plot.prHealth);
     ctx.fillRect(px + 1, py + 1, 3, 3);
+  }
+
+  if (plot.localServerCount > 0) {
+    const lx = ux - 14;
+    const ly = uy + 1;
+    const glow = 0.55 + 0.35 * Math.sin(timeSec * 2.6 + plot.slotIndex);
+    ctx.fillStyle = `rgba(246, 212, 110, ${(0.28 * glow).toFixed(3)})`;
+    ctx.fillRect(lx - 1, ly - 1, 5, 5);
+    ctx.fillStyle = "#241d22";
+    ctx.fillRect(lx, ly, 3, 5);
+    ctx.fillStyle = "#f6d46e";
+    ctx.fillRect(lx + 1, ly + 1, 1, 2);
+    ctx.fillStyle = "#7a5538";
+    ctx.fillRect(lx + 1, ly + 3, 1, 1);
   }
 
   if (plot.hasUnsentDraft) {
@@ -586,6 +615,8 @@ export function FarmCanvas25D({
   helpers,
   activeWorkCount,
   selectedPlotKey,
+  multiSelectedKeys,
+  transitions,
   selectedPreparingStages,
   hoveredBuildingId,
   buildingLabels,
@@ -624,6 +655,8 @@ export function FarmCanvas25D({
     helpers,
     activeWorkCount,
     selectedPlotKey,
+    multiSelectedKeys,
+    transitions,
     selectedPreparingStages,
     hoveredBuildingId,
     buildingLabels,
@@ -646,6 +679,8 @@ export function FarmCanvas25D({
       helpers,
       activeWorkCount,
       selectedPlotKey,
+      multiSelectedKeys,
+      transitions,
       selectedPreparingStages,
       hoveredBuildingId,
       buildingLabels,
@@ -900,15 +935,22 @@ export function FarmCanvas25D({
         propsRef.current.onSelectBuilding(hit.building.id);
         return;
       }
+      const hasMultiModifier = event.metaKey || event.ctrlKey || event.shiftKey;
       const now = performance.now();
       const isDouble =
-        pointer.lastClickPlotKey === hit.plot.key && now - pointer.lastClickTime < 340;
+        !hasMultiModifier &&
+        pointer.lastClickPlotKey === hit.plot.key &&
+        now - pointer.lastClickTime < 340;
       pointer.lastClickPlotKey = hit.plot.key;
       pointer.lastClickTime = now;
-      if (isDouble || hit.plot.kind === "empty") {
+      if (isDouble || (!hasMultiModifier && hit.plot.kind === "empty")) {
         propsRef.current.onActivatePlot(hit.plot);
       } else {
-        propsRef.current.onSelectPlot(hit.plot);
+        propsRef.current.onSelectPlot(hit.plot, {
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          shiftKey: event.shiftKey,
+        });
       }
     };
 
@@ -1098,7 +1140,7 @@ export function FarmCanvas25D({
               }
             }
 
-            drawPlotGroundMarkers(ctx, plot);
+            drawPlotGroundMarkers(ctx, plot, timeSec);
           },
         });
       }
@@ -1190,11 +1232,23 @@ export function FarmCanvas25D({
         item.draw();
       }
 
-      // 4. Unoccluded selection & hover diamond rings drawn above Y-sorted beds
+      // 4. Unoccluded selection, multi-selection & hover diamond rings drawn above Y-sorted beds
       for (const plot of current.plots) {
+        const isMultiSelected = current.multiSelectedKeys?.has(plot.key) === true;
         const isSelected = plot.key === current.selectedPlotKey;
         const isHovered = plot.key === pointer.hoveredPlotKey;
-        if (isSelected) {
+        if (isMultiSelected) {
+          drawIsoDiamondOutline(
+            ctx,
+            plot.anchor.u,
+            plot.anchor.v + 1,
+            22,
+            11,
+            "#9ec6e4",
+            "rgba(98, 156, 204, 0.24)",
+          );
+          drawIsoDiamondOutline(ctx, plot.anchor.u, plot.anchor.v + 1, 20, 10, "#fff9e8");
+        } else if (isSelected) {
           drawIsoDiamondOutline(
             ctx,
             plot.anchor.u,
@@ -1216,8 +1270,11 @@ export function FarmCanvas25D({
         }
       }
 
-      // 5. Pixel-snapped atmosphere & plot-local VFX
+      // 5. Pixel-snapped atmosphere, plot-local VFX & one-shot transition effects
       drawFarmForegroundVfx(ctx, timeSec, vfxEmitters, current.activeWorkCount);
+      if (current.transitions && current.transitions.length > 0) {
+        drawFarmTransitionVfx(ctx, Date.now(), current.transitions);
+      }
 
       ctx.restore();
 

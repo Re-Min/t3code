@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { worktreeSetupStageLabel } from "@t3tools/client-runtime/contract-labels";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/models";
 import {
@@ -11,8 +11,18 @@ import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/s
 import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
 import { PUSH_HOOKS_APPROVAL_QUESTION } from "@t3tools/client-runtime/state/thread-requests";
 import { canSnooze, snoozeWakeLabel } from "@t3tools/client-runtime/state/thread-settled";
-import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import {
+  pullRequestListLines,
+  resolveThreadCurrentPullRequestLink,
+  resolveThreadPullRequestChains,
+  threadPullRequestKeyOf,
+} from "@t3tools/client-runtime/thread-pull-requests";
+import {
+  AuthOrchestrationOperateScope,
+  AuthPreviewOperateScope,
+  AuthSourceControlWriteScope,
+  AuthTerminalOperateScope,
+} from "@t3tools/contracts/auth";
 import type {
   EnvironmentId,
   GuestMessageId,
@@ -20,16 +30,28 @@ import type {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { threadIssueKeyOf, type ThreadIssueLink } from "@t3tools/contracts/issue";
 import type { OrchestrationV2LimitRecoveryUpdate } from "@t3tools/contracts/orchestrationV2";
+import type { DiscoveredLocalServer } from "@t3tools/contracts/preview";
+import type { ProjectScript } from "@t3tools/contracts/project";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
-import { T, msg, useGT, useMessages } from "gt-react";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import { projectScriptTerminalInput, resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import { T, msg, part, plural, useGT, useMessages } from "gt-react";
 import {
+  ArrowDownIcon,
+  ArrowUpIcon,
   BotIcon,
   CheckIcon,
   ClockIcon,
+  DownloadIcon,
   EllipsisIcon,
+  EyeIcon,
+  EyeOffIcon,
   FileDiffIcon,
   GitBranchIcon,
+  GlobeIcon,
   MessageSquareIcon,
   OctagonAlertIcon,
   PinIcon,
@@ -43,14 +65,21 @@ import {
   ZoomInIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { resolveDiscoveredServerUrl } from "~/browser/browserTargetResolver";
+import { openUrlInPreview } from "~/browser/openFileInPreview";
+import { isPreviewAvailableFor } from "~/browser/previewRuntime";
 import { ApprovalText } from "~/components/chat/ApprovalText";
 import { ChildThreadApprovals } from "~/components/chat/ChildThreadApprovals";
 import { ComposerPendingApprovalActions } from "~/components/chat/ComposerPendingApprovalActions";
 import { PushHooksApprovalDetails } from "~/components/chat/PushHooksApprovalDetails";
 import { useForceStopThread } from "~/components/chat/useForceStopThread";
 import { requestCustomSnooze } from "~/components/customSnoozeDialogStore";
+import { IssueGlyph } from "~/components/issue/issuePresentation";
+import { openDiscoveredPort } from "~/components/preview/openDiscoveredPort";
+import { ScriptIcon } from "~/components/projectScriptEditor";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { pickSnoozePreset, resolveSnoozePresets } from "~/components/Sidebar.snooze";
+import { useThreadTerminalActions } from "~/components/terminal/useThreadTerminalActions";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
@@ -61,10 +90,16 @@ import { useNowSecond } from "~/hooks/useNowSecond";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { useThreadActions } from "~/hooks/useThreadActions";
+import { useThreadDiscoveredPorts } from "~/portDiscoveryState";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { derivePendingApprovals } from "~/session-logic";
+import { useProject } from "~/state/entities";
+import { environmentPresentations } from "~/state/presentation";
+import { previewEnvironment } from "~/state/preview";
 import { useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
+import { useThreadRunningTerminalIds } from "~/state/terminalSessions";
 import {
   childThreadApprovalsAtom,
   environmentThreadDetails,
@@ -222,9 +257,24 @@ function ThreadPlotInspector({
   const m = useMessages();
   const stageLabel = useFarmStageLabel();
   const threadRef = scopeThreadRef(plot.environmentId, plot.threadId);
+  const projectRef = scopeProjectRef(plot.environmentId, plot.projectId);
+  const project = useProject(projectRef);
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(plot.environmentId));
   const threadActions = useThreadActions();
+  const terminalActions = useThreadTerminalActions(threadRef);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const canOperate = useEnvironmentScope(plot.environmentId, AuthOrchestrationOperateScope);
+  const canWriteVcs = useEnvironmentScope(plot.environmentId, AuthSourceControlWriteScope);
+  const canOpenPreview = useEnvironmentScope(plot.environmentId, AuthPreviewOperateScope);
+  const canOperateTerminal = useEnvironmentScope(plot.environmentId, AuthTerminalOperateScope);
+  const canStopServer = useAtomValue(
+    previewEnvironment.stopLocalServer.permissionAtom(plot.environmentId),
+  );
+  const supportsStopServer = serverConfig?.environment.capabilities.localServerStop === true;
+  const offersIssues = useAtomValue(
+    environmentPresentations.serverConfigsAtom,
+    (configs) => configs.get(plot.environmentId)?.environment.capabilities.issues === true,
+  );
 
   // Lazy per-selected-thread subscriptions: 0 extra streams for unselected courtyard plots.
   const pendingRequests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef));
@@ -234,6 +284,24 @@ function ThreadPlotInspector({
     environmentThreadDetails.quietThreadAtom(threadRef),
     selectGuestShare,
   );
+  const discoveredPorts = useThreadDiscoveredPorts({
+    environmentId: plot.environmentId,
+    threadId: plot.threadId,
+  });
+  const runningTerminalIds = useThreadRunningTerminalIds({
+    environmentId: plot.environmentId,
+    threadId: plot.threadId,
+  });
+  const gitCwd = plot.worktreePath ?? project?.workspaceRoot ?? null;
+  const vcsStatusQuery = useEnvironmentQuery(
+    gitCwd
+      ? vcsEnvironment.status({
+          environmentId: plot.environmentId,
+          input: { cwd: gitCwd, includeRemote: true, omitWorkingTreeFiles: true },
+        })
+      : null,
+  );
+  const vcsStatus = vcsStatusQuery.isSuccess ? vcsStatusQuery.data : null;
   const worktreeSetupQuery = useEnvironmentQuery(
     plot.stage === "preparing"
       ? vcsEnvironment.worktreeSetup({
@@ -243,6 +311,10 @@ function ThreadPlotInspector({
       : null,
   );
   const worktreeSetup = worktreeSetupQuery.isSuccess ? worktreeSetupQuery.data : null;
+
+  const projectScripts = project
+    ? resolveProjectScripts(serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS, project)
+    : [];
 
   const completedSetupStages =
     worktreeSetup?.stages.filter((stage) => stage.status === "done" || stage.status === "skipped")
@@ -271,6 +343,14 @@ function ThreadPlotInspector({
   const cancelWorktreeSetup = useAtomCommand(vcsEnvironment.cancelWorktreeSetup, {
     reportFailure: false,
   });
+  const pullRepo = useAtomCommand(vcsEnvironment.pull, { reportFailure: false });
+  const watchPullRequest = useAtomCommand(threadEnvironment.watchPullRequest, {
+    reportFailure: false,
+  });
+  const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
+  const stopLocalServer = useAtomCommand(previewEnvironment.stopLocalServer, {
+    reportFailure: false,
+  });
   const { canForceStop, stoppingThreadId, forceStopThread } = useForceStopThread(
     plot.environmentId,
   );
@@ -284,6 +364,10 @@ function ThreadPlotInspector({
   const [busyGuestIds, setBusyGuestIds] = useState<ReadonlySet<GuestMessageId>>(() => new Set());
   const [limitBusy, setLimitBusy] = useState<"resume" | "snooze" | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [pullingVcs, setPullingVcs] = useState(false);
+  const [watchingPrKey, setWatchingPrKey] = useState<string | null>(null);
+  const [stoppingServerKey, setStoppingServerKey] = useState<string | null>(null);
+  const [runningScriptId, setRunningScriptId] = useState<string | null>(null);
 
   const pendingApprovals = derivePendingApprovals(pendingRequests?.approvals ?? []);
   const activeApproval = pendingApprovals[0] ?? null;
@@ -447,6 +531,186 @@ function ThreadPlotInspector({
     onOpenThread(scopeThreadRef(envId ?? plot.environmentId, childThreadId));
   };
 
+  const handlePullVcs = async () => {
+    if (!gitCwd || !canWriteVcs || pullingVcs) return;
+    setPullingVcs(true);
+    const result = await pullRepo({
+      environmentId: plot.environmentId,
+      input: { cwd: gitCwd },
+    });
+    setPullingVcs(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Failed to pull branch")),
+        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+      });
+    } else if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: m(msg("Pulled latest commits")),
+      });
+    }
+  };
+
+  const handleTogglePrWatch = async (link: ThreadPullRequestLink) => {
+    const key = threadPullRequestKeyOf(link);
+    if (!canOperate || watchingPrKey !== null) return;
+    setWatchingPrKey(key);
+    const watching = link.watch === undefined;
+    const result = await watchPullRequest({
+      environmentId: plot.environmentId,
+      input: {
+        threadId: plot.threadId,
+        host: link.host,
+        repository: link.repository,
+        number: link.number,
+        watching,
+      },
+    });
+    setWatchingPrKey(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: watching
+          ? m(msg("Failed to watch pull request"))
+          : m(msg("Failed to stop watching pull request")),
+        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+      });
+    }
+  };
+
+  const handleOpenPullRequestLink = (link: ThreadPullRequestLink) => {
+    useRightPanelStore.getState().openPullRequest(threadRef, {
+      environmentId: plot.environmentId,
+      projectId: plot.projectId,
+      host: link.host,
+      repository: link.repository,
+      number: link.number,
+      url: link.url,
+    });
+    onOpenThread(threadRef);
+  };
+
+  const handleOpenIssueLink = (link: ThreadIssueLink) => {
+    if (offersIssues) {
+      useRightPanelStore.getState().openIssue(threadRef, link);
+      onOpenThread(threadRef);
+      return;
+    }
+    window.open(link.url, "_blank", "noopener,noreferrer");
+  };
+
+  const handleOpenDiscoveredServer = async (server: DiscoveredLocalServer) => {
+    if (!canOpenPreview) return;
+    const result = await openDiscoveredPort({ threadRef, port: server, openPreview });
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        toastManager.add({
+          type: "error",
+          title: m(msg("Unable to open preview")),
+          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+        });
+      }
+      return;
+    }
+    onOpenThread(threadRef);
+  };
+
+  const handleStopDiscoveredServer = async (server: DiscoveredLocalServer) => {
+    if (server.pid === null || stoppingServerKey !== null) return;
+    const key = `${server.pid}:${server.port}`;
+    setStoppingServerKey(key);
+    const result = await stopLocalServer({
+      environmentId: plot.environmentId,
+      input: { pid: server.pid, port: server.port },
+    });
+    setStoppingServerKey(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not stop server")),
+        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+      });
+    }
+  };
+
+  const handleRunProjectScript = async (script: ProjectScript) => {
+    if (!project || !canOperateTerminal || runningScriptId !== null) return;
+    const targetCwd = gitCwd ?? project.workspaceRoot;
+    setRunningScriptId(script.id);
+    const launched = terminalActions.launchTerminal({
+      place: (terminalId) => useTerminalUiStateStore.getState().newTerminal(threadRef, terminalId),
+      location: { cwd: targetCwd, worktreePath: plot.worktreePath },
+      stopOnSettle: script.stopOnSettle ?? false,
+      size: { cols: 120, rows: 30 },
+    });
+    if (!launched) {
+      setRunningScriptId(null);
+      return;
+    }
+    const openResult = await launched.result;
+    if (openResult._tag === "Failure") {
+      setRunningScriptId(null);
+      if (!isAtomCommandInterrupted(openResult)) {
+        toastManager.add({
+          type: "error",
+          title: m(msg`Failed to run script "${{ name: script.name }}"`),
+          description: thrownErrorMessage(squashAtomCommandFailure(openResult), m) ?? undefined,
+        });
+      }
+      return;
+    }
+    const writeResult = await terminalActions.writeToTerminal(
+      launched.terminalId,
+      projectScriptTerminalInput(script.command),
+      () => {
+        toastManager.add({
+          type: "error",
+          title: m(msg`Failed to run script "${{ name: script.name }}"`),
+        });
+      },
+    );
+    setRunningScriptId(null);
+    if (!writeResult || writeResult._tag === "Failure") {
+      if (writeResult && !isAtomCommandInterrupted(writeResult)) {
+        toastManager.add({
+          type: "error",
+          title: m(msg`Failed to run script "${{ name: script.name }}"`),
+          description: thrownErrorMessage(squashAtomCommandFailure(writeResult), m) ?? undefined,
+        });
+      }
+      return;
+    }
+    if (script.autoOpenPreview && script.previewUrl && isPreviewAvailableFor(plot.environmentId)) {
+      void openUrlInPreview({
+        threadRef,
+        url: resolveDiscoveredServerUrl(plot.environmentId, script.previewUrl),
+        openPreview,
+      });
+    }
+    toastManager.add({
+      type: "success",
+      title: m(msg`Started "${{ name: script.name }}"`),
+    });
+  };
+
+  const visiblePullRequests = pullRequestListLines(
+    resolveThreadPullRequestChains(plot.thread.pullRequests),
+  )
+    .map((line) => line.link)
+    .slice(0, 2);
+  const visibleIssues = (plot.thread.issues ?? []).slice(0, 3);
+  const vcsFileCount = vcsStatus?.workingTree.fileCount ?? vcsStatus?.workingTree.files.length ?? 0;
+  const canFastForwardPull =
+    vcsStatus !== null &&
+    vcsStatus.isRepo &&
+    vcsStatus.hasUpstream &&
+    vcsStatus.behindCount > 0 &&
+    vcsStatus.aheadCount === 0 &&
+    !vcsStatus.hasWorkingTreeChanges &&
+    canWriteVcs;
+
   const prBadgeVariant =
     plot.prHealth === "failing"
       ? "error"
@@ -509,217 +773,440 @@ function ThreadPlotInspector({
         </Button>
       </div>
 
-      {/* Conditional in-situ decision cards (zero clutter when calm) */}
-      {activeApproval ? (
-        <section
-          aria-label={gt`Pending approval`}
-          className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/8 p-2.5 text-xs"
-        >
-          {activeApproval.pushHooks ? (
-            <>
-              <p className="font-medium text-foreground">{m(PUSH_HOOKS_APPROVAL_QUESTION)}</p>
-              <PushHooksApprovalDetails pushHooks={activeApproval.pushHooks} />
-            </>
-          ) : (
-            <div className="max-h-20 overflow-y-auto">
-              <ApprovalText text={activeApproval.detail || activeApproval.requestKind} />
-            </div>
-          )}
-          {activeApproval.reason ? (
-            <p className="line-clamp-2 text-muted-foreground">{activeApproval.reason}</p>
-          ) : null}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <ComposerPendingApprovalActions
-              environmentId={plot.environmentId}
-              requestId={activeApproval.requestId}
-              isResponding={respondingApprovalId === activeApproval.requestId}
-              canRespond={activeApproval.responseCapability === "live"}
-              disabled={!canOperate}
-              options={activeApproval.options}
-              onRespondToApproval={handleRespondToApproval}
-            />
-          </div>
-        </section>
-      ) : null}
-
-      {childApprovals.length > 0 ? (
-        <div className="max-h-44 overflow-y-auto">
-          <ChildThreadApprovals threadRef={threadRef} onOpenThread={handleOpenChildThread} />
-        </div>
-      ) : null}
-
-      {pendingGuestMessages.length > 0 ? (
-        <section
-          aria-label={gt`Guest messages waiting`}
-          className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/8 p-2.5 text-xs"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-foreground">
-              {guestShare?.guestName ?? gt`Guest`} · {pendingGuestMessages.length}
-            </span>
-          </div>
-          {pendingGuestMessages.slice(0, 2).map((message) => {
-            const busy = busyGuestIds.has(message.id);
-            return (
-              <div key={message.id} className="flex flex-col gap-1.5">
-                <p className="line-clamp-3 whitespace-pre-wrap text-foreground/90">
-                  {message.text || gt`Attachment`}
-                </p>
-                {canOperate ? (
-                  <div className="flex items-center justify-end gap-1.5">
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => void handleResolveGuest(message.id, "dismiss")}
-                    >
-                      <T>Dismiss</T>
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="default"
-                      disabled={busy}
-                      onClick={() => void handleResolveGuest(message.id, "send")}
-                    >
-                      <T>Send</T>
-                    </Button>
-                  </div>
-                ) : null}
+      {/* Scrollable middle section keeps Header and Bottom CTA anchored on small screens */}
+      <div className="flex max-h-96 flex-col gap-2 overflow-y-auto">
+        {/* Conditional in-situ decision cards (zero clutter when calm) */}
+        {activeApproval ? (
+          <section
+            aria-label={gt`Pending approval`}
+            className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/8 p-2.5 text-xs"
+          >
+            {activeApproval.pushHooks ? (
+              <>
+                <p className="font-medium text-foreground">{m(PUSH_HOOKS_APPROVAL_QUESTION)}</p>
+                <PushHooksApprovalDetails pushHooks={activeApproval.pushHooks} />
+              </>
+            ) : (
+              <div className="max-h-20 overflow-y-auto">
+                <ApprovalText text={activeApproval.detail || activeApproval.requestKind} />
               </div>
-            );
-          })}
-        </section>
-      ) : null}
-
-      {plot.stage === "limited" ? (
-        <section
-          aria-label={gt`Usage limit recovery`}
-          className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/8 p-2.5 text-xs"
-        >
-          <p className="text-foreground">
-            {limitResetAt
-              ? limitResetPassed
-                ? gt`Usage limit reset. Ready to resume.`
-                : gt`Resets ${{
-                    time: formatUpcomingTimestamp(
-                      limitResetAt,
-                      timestampFormat,
-                      undefined,
-                      undefined,
-                      m,
-                    ),
-                  }}`
-              : gt`Usage limit reached.`}
-          </p>
-          {limitRunId && limitResetAt && canOperate ? (
+            )}
+            {activeApproval.reason ? (
+              <p className="line-clamp-2 text-muted-foreground">{activeApproval.reason}</p>
+            ) : null}
             <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                size="xs"
-                variant="default"
-                disabled={limitBusy !== null}
-                onClick={() => void handleToggleLimitRecovery("resume")}
-              >
-                {limitScheduledResume
-                  ? gt`Cancel auto-resume`
-                  : limitResetPassed
-                    ? gt`Resume now`
-                    : gt`Resume at reset`}
-              </Button>
+              <ComposerPendingApprovalActions
+                environmentId={plot.environmentId}
+                requestId={activeApproval.requestId}
+                isResponding={respondingApprovalId === activeApproval.requestId}
+                canRespond={activeApproval.responseCapability === "live"}
+                disabled={!canOperate}
+                options={activeApproval.options}
+                onRespondToApproval={handleRespondToApproval}
+              />
+            </div>
+          </section>
+        ) : null}
+
+        {childApprovals.length > 0 ? (
+          <div className="max-h-44 overflow-y-auto">
+            <ChildThreadApprovals threadRef={threadRef} onOpenThread={handleOpenChildThread} />
+          </div>
+        ) : null}
+
+        {pendingGuestMessages.length > 0 ? (
+          <section
+            aria-label={gt`Guest messages waiting`}
+            className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/8 p-2.5 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {guestShare?.guestName ?? gt`Guest`} · {pendingGuestMessages.length}
+              </span>
+            </div>
+            {pendingGuestMessages.slice(0, 2).map((message) => {
+              const busy = busyGuestIds.has(message.id);
+              return (
+                <div key={message.id} className="flex flex-col gap-1.5">
+                  <p className="line-clamp-3 whitespace-pre-wrap text-foreground/90">
+                    {message.text || gt`Attachment`}
+                  </p>
+                  {canOperate ? (
+                    <div className="flex items-center justify-end gap-1.5">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => void handleResolveGuest(message.id, "dismiss")}
+                      >
+                        <T>Dismiss</T>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="default"
+                        disabled={busy}
+                        onClick={() => void handleResolveGuest(message.id, "send")}
+                      >
+                        <T>Send</T>
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </section>
+        ) : null}
+
+        {plot.stage === "limited" ? (
+          <section
+            aria-label={gt`Usage limit recovery`}
+            className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/8 p-2.5 text-xs"
+          >
+            <p className="text-foreground">
+              {limitResetAt
+                ? limitResetPassed
+                  ? gt`Usage limit reset. Ready to resume.`
+                  : gt`Resets ${{
+                      time: formatUpcomingTimestamp(
+                        limitResetAt,
+                        timestampFormat,
+                        undefined,
+                        undefined,
+                        m,
+                      ),
+                    }}`
+                : gt`Usage limit reached.`}
+            </p>
+            {limitRunId && limitResetAt && canOperate ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={limitBusy !== null}
+                  onClick={() => void handleToggleLimitRecovery("resume")}
+                >
+                  {limitScheduledResume
+                    ? gt`Cancel auto-resume`
+                    : limitResetPassed
+                      ? gt`Resume now`
+                      : gt`Resume at reset`}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={limitBusy !== null || (!limitSnoozed && limitResetPassed)}
+                  onClick={() => void handleToggleLimitRecovery("snooze")}
+                >
+                  {limitSnoozed ? gt`Wake now` : gt`Snooze until reset`}
+                </Button>
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
+        {plot.stage === "preparing" && worktreeSetup ? (
+          <section
+            aria-label={gt`Worktree setup`}
+            className="flex items-center justify-between gap-2 rounded-md border border-info/35 bg-info/8 px-2.5 py-2 text-xs"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium text-foreground">
+                {runningSetupStage
+                  ? worktreeSetupStageLabel(runningSetupStage.id, m)
+                  : gt`Setting up worktree…`}
+                {runningSetupStage?.percent != null ? ` (${runningSetupStage.percent}%)` : ""}
+              </p>
+              <p className="text-2xs text-muted-foreground tabular-nums">
+                {completedSetupStages ?? 0} / {worktreeSetup.stages.length}
+              </p>
+            </div>
+            {worktreeSetup.phase === "running" && canOperate ? (
               <Button
                 size="xs"
                 variant="outline"
-                disabled={limitBusy !== null || (!limitSnoozed && limitResetPassed)}
-                onClick={() => void handleToggleLimitRecovery("snooze")}
+                onClick={() =>
+                  void cancelWorktreeSetup({
+                    environmentId: plot.environmentId,
+                    input: { threadId: plot.threadId },
+                  })
+                }
               >
-                {limitSnoozed ? gt`Wake now` : gt`Snooze until reset`}
+                <T>Cancel</T>
               </Button>
-            </div>
-          ) : null}
-        </section>
-      ) : null}
+            ) : null}
+          </section>
+        ) : null}
 
-      {plot.stage === "preparing" && worktreeSetup ? (
-        <section
-          aria-label={gt`Worktree setup`}
-          className="flex items-center justify-between gap-2 rounded-md border border-info/35 bg-info/8 px-2.5 py-2 text-xs"
-        >
-          <div className="min-w-0 flex-1">
-            <p className="truncate font-medium text-foreground">
-              {runningSetupStage
-                ? worktreeSetupStageLabel(runningSetupStage.id, m)
-                : gt`Setting up worktree…`}
-              {runningSetupStage?.percent != null ? ` (${runningSetupStage.percent}%)` : ""}
-            </p>
-            <p className="text-2xs text-muted-foreground tabular-nums">
-              {completedSetupStages ?? 0} / {worktreeSetup.stages.length}
-            </p>
+        {(plot.stage === "working" || plot.stage === "waiting" || isUnresponsiveStop) &&
+        canOperate ? (
+          <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/40 px-2.5 py-1.5 text-xs">
+            <span className="truncate text-muted-foreground">
+              {isUnresponsiveStop
+                ? gt`Not responding to Stop`
+                : plot.isStopRequested
+                  ? gt`Stopping…`
+                  : plot.stage === "waiting"
+                    ? plot.isWatchingPr
+                      ? gt`Watching pull request checks`
+                      : gt`Waiting on background work`
+                    : plot.runningSubagentCount > 0
+                      ? gt`${{ count: plot.runningSubagentCount }} subagent(s) active`
+                      : gt`Agent is running`}
+            </span>
+            {isUnresponsiveStop && canForceStop ? (
+              <Button
+                size="xs"
+                variant="destructive"
+                disabled={stoppingThreadId === plot.threadId}
+                onClick={() => void forceStopThread(plot.threadId, runStop?.runId)}
+              >
+                <OctagonAlertIcon />
+                <span>
+                  <T>Force stop</T>
+                </span>
+              </Button>
+            ) : (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={stopping || plot.isStopRequested}
+                onClick={() => void handleStopRun()}
+              >
+                <SquareIcon />
+                <span>
+                  <T>Stop</T>
+                </span>
+              </Button>
+            )}
           </div>
-          {worktreeSetup.phase === "running" && canOperate ? (
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() =>
-                void cancelWorktreeSetup({
-                  environmentId: plot.environmentId,
-                  input: { threadId: plot.threadId },
-                })
-              }
-            >
-              <T>Cancel</T>
-            </Button>
-          ) : null}
-        </section>
-      ) : null}
+        ) : null}
 
-      {(plot.stage === "working" || plot.stage === "waiting" || isUnresponsiveStop) &&
-      canOperate ? (
-        <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/40 px-2.5 py-1.5 text-xs">
-          <span className="truncate text-muted-foreground">
-            {isUnresponsiveStop
-              ? gt`Not responding to Stop`
-              : plot.isStopRequested
-                ? gt`Stopping…`
-                : plot.stage === "waiting"
-                  ? plot.isWatchingPr
-                    ? gt`Watching pull request checks`
-                    : gt`Waiting on background work`
-                  : plot.runningSubagentCount > 0
-                    ? gt`${{ count: plot.runningSubagentCount }} subagent(s) active`
-                    : gt`Agent is running`}
-          </span>
-          {isUnresponsiveStop && canForceStop ? (
-            <Button
-              size="xs"
-              variant="destructive"
-              disabled={stoppingThreadId === plot.threadId}
-              onClick={() => void forceStopThread(plot.threadId, runStop?.runId)}
-            >
-              <OctagonAlertIcon />
-              <span>
-                <T>Force stop</T>
-              </span>
-            </Button>
-          ) : (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={stopping || plot.isStopRequested}
-              onClick={() => void handleStopRun()}
-            >
-              <SquareIcon />
-              <span>
-                <T>Stop</T>
-              </span>
-            </Button>
-          )}
-        </div>
-      ) : null}
+        {plot.stage === "failed" && plot.thread.runtime?.lastError ? (
+          <p className="line-clamp-2 rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-xs text-destructive-foreground">
+            {plot.thread.runtime.lastError}
+          </p>
+        ) : null}
 
-      {plot.stage === "failed" && plot.thread.runtime?.lastError ? (
-        <p className="line-clamp-2 rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-xs text-destructive-foreground">
-          {plot.thread.runtime.lastError}
-        </p>
-      ) : null}
+        {/* Lazy Git / VCS working-tree & upstream sync summary */}
+        {vcsStatus?.isRepo ? (
+          <section
+            aria-label={gt`Repository status`}
+            className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-border/60 bg-background/45 px-2.5 py-1.5 text-xs"
+          >
+            <button
+              type="button"
+              className="flex min-w-0 items-center gap-1.5 text-left transition-colors hover:text-foreground"
+              onClick={() => openWithSurface("diff")}
+            >
+              <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              {vcsStatus.hasWorkingTreeChanges ? (
+                <span className="flex items-center gap-1.5 font-mono text-2xs tabular-nums">
+                  <span className="text-success">+{vcsStatus.workingTree.insertions}</span>
+                  <span className="text-destructive">-{vcsStatus.workingTree.deletions}</span>
+                  <span className="font-sans text-muted-foreground">
+                    {gt`${plural(
+                      { count: vcsFileCount },
+                      {
+                        one: part`${{ count: vcsFileCount }} file`,
+                        other: part`${{ count: vcsFileCount }} files`,
+                      },
+                    )}`}
+                  </span>
+                </span>
+              ) : (
+                <span className="text-2xs text-muted-foreground">
+                  <T>Clean tree</T>
+                </span>
+              )}
+            </button>
+
+            <div className="flex items-center gap-1.5">
+              {vcsStatus.hasUpstream && (vcsStatus.aheadCount > 0 || vcsStatus.behindCount > 0) ? (
+                <span className="flex items-center gap-1 font-mono text-2xs text-muted-foreground tabular-nums">
+                  {vcsStatus.aheadCount > 0 ? (
+                    <span className="inline-flex items-center gap-0.5">
+                      <ArrowUpIcon className="size-3" />
+                      {vcsStatus.aheadCount}
+                    </span>
+                  ) : null}
+                  {vcsStatus.behindCount > 0 ? (
+                    <span className="inline-flex items-center gap-0.5 text-warning">
+                      <ArrowDownIcon className="size-3" />
+                      {vcsStatus.behindCount}
+                    </span>
+                  ) : null}
+                </span>
+              ) : null}
+              {canFastForwardPull ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={pullingVcs}
+                  onClick={() => void handlePullVcs()}
+                >
+                  <DownloadIcon />
+                  <span>{pullingVcs ? <T>Pulling…</T> : <T>Pull</T>}</span>
+                </Button>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
+
+        {/* Pull Requests & Linked Issues */}
+        {visiblePullRequests.length > 0 || visibleIssues.length > 0 ? (
+          <section
+            aria-label={gt`Linked pull requests and issues`}
+            className="flex flex-col gap-1.5 rounded-md border border-border/60 bg-background/45 p-2 text-xs"
+          >
+            {visiblePullRequests.map((link) => {
+              const prKey = threadPullRequestKeyOf(link);
+              const isWatching = link.watch !== undefined;
+              const snapshot = link.snapshot;
+              const ciTone =
+                snapshot?.checksState === "failing"
+                  ? "error"
+                  : snapshot?.mergeability === "conflicting" || snapshot?.rebaseRequired
+                    ? "warning"
+                    : snapshot?.reviewDecision === "approved" && snapshot.checksState === "passing"
+                      ? "success"
+                      : "secondary";
+              return (
+                <div key={prKey} className="flex items-center justify-between gap-1">
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/60"
+                    onClick={() => handleOpenPullRequestLink(link)}
+                  >
+                    <PullRequestGlyph.pullRequest className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="shrink-0 font-mono text-2xs font-medium text-foreground">
+                      #{link.number}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                      {snapshot?.title ?? link.repository}
+                    </span>
+                    {snapshot?.checksState ? (
+                      <Badge size="sm" variant={ciTone}>
+                        {snapshot.checksState === "failing"
+                          ? gt`CI fail`
+                          : snapshot.mergeability === "conflicting"
+                            ? gt`Conflict`
+                            : snapshot.checksState === "pending"
+                              ? gt`CI`
+                              : snapshot.reviewDecision === "approved"
+                                ? gt`Approved`
+                                : gt`Pass`}
+                      </Badge>
+                    ) : null}
+                  </button>
+                  {canOperate ? (
+                    <SharedTooltipTrigger
+                      render={
+                        <Button
+                          size="icon-xs"
+                          variant={isWatching ? "secondary" : "ghost"}
+                          disabled={watchingPrKey === prKey}
+                          aria-label={
+                            isWatching
+                              ? gt`Stop watching pull request #${{ number: link.number }}`
+                              : gt`Watch pull request #${{ number: link.number }}`
+                          }
+                          onClick={() => void handleTogglePrWatch(link)}
+                        >
+                          {isWatching ? <EyeIcon /> : <EyeOffIcon />}
+                        </Button>
+                      }
+                      label={isWatching ? gt`Watching PR (click to unwatch)` : gt`Watch PR`}
+                    />
+                  ) : null}
+                </div>
+              );
+            })}
+
+            {visibleIssues.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                {visibleIssues.map((issue) => (
+                  <Button
+                    key={threadIssueKeyOf(issue)}
+                    size="xs"
+                    variant="outline"
+                    onClick={() => handleOpenIssueLink(issue)}
+                  >
+                    <IssueGlyph.issue />
+                    <span className="max-w-36 truncate">{issue.displayKey}</span>
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
+        {/* Local Dev Servers running in this thread */}
+        {discoveredPorts.length > 0 ? (
+          <section
+            aria-label={gt`Running dev servers`}
+            className="flex flex-col gap-1 rounded-md border border-warning/35 bg-warning/8 p-2 text-xs"
+          >
+            {discoveredPorts.slice(0, 3).map((server) => {
+              const key = `${server.pid ?? "x"}:${server.port}`;
+              const stoppable = canStopServer && supportsStopServer && server.pid !== null;
+              return (
+                <div key={key} className="flex items-center justify-between gap-1">
+                  <button
+                    type="button"
+                    disabled={!canOpenPreview}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-background/50 disabled:opacity-60"
+                    onClick={() => void handleOpenDiscoveredServer(server)}
+                  >
+                    <GlobeIcon className="size-3.5 shrink-0 text-warning" />
+                    <span className="shrink-0 font-mono text-2xs font-medium text-foreground">
+                      localhost:{server.port}
+                    </span>
+                    {server.processName ? (
+                      <span className="min-w-0 flex-1 truncate text-2xs text-muted-foreground">
+                        {server.processName}
+                      </span>
+                    ) : null}
+                  </button>
+                  {stoppable ? (
+                    <SharedTooltipTrigger
+                      render={
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={stoppingServerKey === key}
+                          aria-label={gt`Stop localhost:${{ port: server.port }}`}
+                          onClick={() => void handleStopDiscoveredServer(server)}
+                        >
+                          <SquareIcon />
+                        </Button>
+                      }
+                      label={gt`Stop server`}
+                    />
+                  ) : null}
+                </div>
+              );
+            })}
+          </section>
+        ) : null}
+
+        {/* Project Scripts quick-launch strip */}
+        {projectScripts.length > 0 && canOperateTerminal && project ? (
+          <div className="flex flex-wrap items-center gap-1">
+            {projectScripts.slice(0, 4).map((script) => (
+              <Button
+                key={script.id}
+                size="xs"
+                variant="outline"
+                disabled={runningScriptId !== null}
+                onClick={() => void handleRunProjectScript(script)}
+              >
+                <ScriptIcon icon={script.icon} className="size-3" />
+                <span className="max-w-24 truncate">{script.name}</span>
+              </Button>
+            ))}
+          </div>
+        ) : null}
+      </div>
 
       {/* Direct right-panel surface shortcuts (sets surface in store before navigating) */}
       <div className="flex flex-wrap items-center gap-1 border-y border-border/50 py-1.5">
@@ -733,6 +1220,7 @@ function ThreadPlotInspector({
           <TerminalIcon />
           <span>
             <T>Terminal</T>
+            {runningTerminalIds.length > 0 ? ` (${runningTerminalIds.length})` : ""}
           </span>
         </Button>
         {plot.runningSubagentCount > 0 ? (
