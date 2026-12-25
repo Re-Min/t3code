@@ -3043,8 +3043,8 @@ html[data-farm-manor="true"] [data-app-sidebar] {
   --sidebar-row-active: #f4f0e4;
   --sidebar-row-selected: #f4f0e4;
   --sidebar-stage-fade: #e9e4d6;
-  --farm-text-shadow: 0 1px 0 rgb(255 253 245 / 92%), 1px 2px 0 rgb(96 86 72 / 36%);
-  --farm-text-shadow-muted: 0 1px 0 rgb(255 253 245 / 78%);
+  --farm-text-shadow: none;
+  --farm-text-shadow-muted: none;
   --farm-text-shadow-outlined:
     -1px 0 0 #1c161b, 1px 0 0 #1c161b, 0 -1px 0 #1c161b, 0 1px 0 #1c161b,
     1px 2px 0 rgb(22 16 20 / 82%);
