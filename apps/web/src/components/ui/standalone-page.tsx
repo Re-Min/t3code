@@ -1,7 +1,5 @@
 import type { ReactNode } from "react";
 
-import { T3Wordmark } from "../T3Wordmark";
-
 export function StandalonePage({ children }: { readonly children: ReactNode }) {
   return (
     // The page owns scrolling because root cannot scroll; safe centering keeps oversized cards top-aligned.
@@ -22,11 +20,21 @@ export function StandalonePageHeader({
 }) {
   return (
     <>
-      <div className="flex items-baseline justify-between gap-3 text-muted-foreground">
-        <span className="flex items-baseline gap-1.5" role="img" aria-label="T3 Code">
-          <T3Wordmark className="h-3 w-auto shrink-0 text-foreground" aria-hidden />
+      <div className="flex items-center justify-between gap-3 text-muted-foreground">
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+        <span className="flex items-center gap-2 text-foreground" role="img" aria-label="Soutii">
+          <svg aria-hidden viewBox="0 0 20 20" className="size-5 shrink-0" fill="none">
+            <rect width="20" height="20" rx="5" className="fill-primary" />
+            <path
+              d="M10 15V9M10 10C10 7.2 7.8 5.5 5 5.5C5 8.3 6.8 10.2 10 10ZM10 9.5C10 6.8 12.2 5 15 5C15 7.8 13.2 9.7 10 9.5Z"
+              className="stroke-primary-foreground"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
           {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
-          <span className="text-lg font-medium tracking-tight">Code</span>
+          <span className="text-lg font-semibold tracking-tight">Soutii</span>
         </span>
         {context ? <span className="text-sm">{context}</span> : null}
       </div>

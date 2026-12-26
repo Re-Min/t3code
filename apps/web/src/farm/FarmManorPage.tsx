@@ -1078,7 +1078,24 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
                 </T>
               </p>
             </div>
-            <Button size="sm" variant="outline" onClick={() => void navigate({ to: "/" })}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                const latestThread = threads[0];
+                if (latestThread) {
+                  void navigate({
+                    to: "/$environmentId/$threadId",
+                    params: {
+                      environmentId: latestThread.environmentId,
+                      threadId: latestThread.id,
+                    },
+                  });
+                  return;
+                }
+                sidebar.setOpenMobile(true);
+              }}
+            >
               <ArrowLeftIcon />
               <span>
                 <T>Back to threads</T>
@@ -1557,7 +1574,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
             >
               <SproutIcon className="size-3.5 shrink-0 text-success" />
               <span>
-                <T>Each bed is a live T3 thread or project.</T>
+                <T>Each bed is a live thread or project.</T>
               </span>
               <Button size="xs" variant="secondary" onClick={toggleFieldGuide}>
                 <CircleHelpIcon />

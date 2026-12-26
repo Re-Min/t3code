@@ -1,0 +1,23 @@
+[Unit]
+Description=Soutii Manor Server (T3 Code Backend + Web Client)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=soutii
+Group=soutii
+WorkingDirectory=/opt/soutii
+Environment=NODE_ENV=production
+Environment=T3CODE_HOME=/home/soutii/.soutii
+# Option A (Recommended): self-contained release archive unpacked to /opt/soutii
+ExecStart=/opt/soutii/t3 serve --host 127.0.0.1 --port 3773 --base-dir /home/soutii/.soutii --no-browser
+# Option B (From source checkout with Node >= 22.16 / 24.10+):
+# ExecStart=/usr/local/bin/node /opt/soutii/apps/server/dist/bin.mjs serve --host 127.0.0.1 --port 3773 --base-dir /home/soutii/.soutii --no-browser
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

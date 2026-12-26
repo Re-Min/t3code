@@ -1,12 +1,14 @@
 {
   "id": "/",
-  "name": "T3 Code",
-  "short_name": "T3 Code",
-  "start_url": "/",
+  "name": "Soutii",
+  "short_name": "Soutii",
+  "description": "Soutii — Isometric 2.5D pixel-art Manor workspace for parallel AI agents.",
+  "start_url": "/farm",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#161616",
-  "theme_color": "#161616",
+  "orientation": "landscape",
+  "background_color": "#212822",
+  "theme_color": "#212822",
   "icons": [
     {
       "src": "/favicon-32x32.png",

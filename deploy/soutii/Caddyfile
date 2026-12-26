@@ -1,0 +1,7 @@
+soutii.com {
+	reverse_proxy 127.0.0.1:3773
+}
+
+www.soutii.com {
+	redir https://soutii.com{uri} permanent
+}

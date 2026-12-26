@@ -1,11 +1,11 @@
 import { T } from "gt-react";
+import { DESKTOP_DOWNLOAD_URL } from "~/branding";
 import { cn } from "~/lib/utils";
 
 import { CommandBlock } from "./CommandBlock";
 
 /**
- * Setup steps for another computer: install `t3`, then run `command`. Both installers are shown
- * because the browser showing this is often not the computer being set up.
+ * Setup steps for another computer: start Soutii (desktop or bundled `t3` CLI), then run `command`.
  */
 export function InstallT3Commands({
   command,
@@ -16,12 +16,19 @@ export function InstallT3Commands({
 }) {
   return (
     <div className={cn("space-y-2", className)}>
-      <p className="text-xs text-muted-foreground">macOS, Linux</p>
-      <CommandBlock command="curl -fsSL https://t3.codes/install.sh | sh" />
-      <p className="text-xs text-muted-foreground">Windows (PowerShell)</p>
-      <CommandBlock command="irm https://t3.codes/install.ps1 | iex" />
       <p className="text-xs text-muted-foreground">
-        <T>Then</T>
+        <T>
+          Install Soutii from{" "}
+          <a
+            href={DESKTOP_DOWNLOAD_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2 hover:text-foreground"
+          >
+            GitHub Releases
+          </a>
+          , then run:
+        </T>
       </p>
       <CommandBlock command={command} />
       <p className="text-xs text-muted-foreground">
