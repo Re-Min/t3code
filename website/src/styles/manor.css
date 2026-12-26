@@ -170,9 +170,22 @@ img {
   text-decoration: none;
   font-size: 13.5px;
   font-weight: 600;
+  white-space: nowrap;
   transition:
     background-color 140ms ease,
     color 140ms ease;
+}
+
+.nav-link:focus-visible,
+.manor-btn:focus-visible,
+.hud-pill:focus-visible,
+.mobile-plot-chip:focus-visible,
+.copy-btn:focus-visible,
+.quest-banner-cta:focus-visible,
+.sandbox-canvas:focus-visible,
+.footer-links a:focus-visible {
+  outline: 2px solid var(--accent-gold);
+  outline-offset: 2px;
 }
 
 .nav-link:hover {
@@ -198,6 +211,7 @@ img {
   background: var(--bg-card);
   color: var(--fg);
   font-size: 13.5px;
+  line-height: 1.2;
   font-weight: 700;
   text-decoration: none;
   cursor: pointer;
@@ -1180,7 +1194,31 @@ button.hud-pill {
   color: #efe2ae;
   font-family: "Silkscreen", "PingFang SC", monospace;
   font-size: 10px;
+  min-height: 30px;
+  padding: 4px 10px;
   cursor: pointer;
+}
+
+.quest-banner-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.quest-banner-share {
+  background: var(--bg-card);
+  color: var(--fg);
+  border: 2px solid var(--border-ink);
+  border-radius: 4px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.quest-banner-share:hover {
+  background: var(--bg-card-elev);
 }
 
 .copy-btn:hover {
@@ -1294,10 +1332,13 @@ button.hud-pill {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 960px) {
   .nav-links {
     display: none;
   }
+}
+
+@media (max-width: 760px) {
   .nav-brand-crest {
     width: 32px;
     height: 32px;
@@ -1310,8 +1351,22 @@ button.hud-pill {
     gap: 5px;
   }
   .nav-controls .manor-btn-sm {
-    padding: 5px 8px;
-    font-size: 11px;
+    padding: 6px 10px;
+    min-height: 36px;
+    font-size: 11.5px;
+  }
+  .mobile-plot-chip {
+    min-height: 36px;
+    max-width: 158px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sandbox-hud-actions .manor-btn-sm,
+  .gallery-tabs .manor-btn-sm {
+    min-height: 36px;
+  }
+  .copy-btn {
+    min-height: 34px;
   }
   .container {
     padding: 0 14px;

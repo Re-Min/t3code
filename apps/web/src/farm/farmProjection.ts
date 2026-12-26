@@ -72,6 +72,8 @@ export type FarmPlotPrHealth = "failing" | "conflicting" | "approved" | "pending
 
 export interface ClassifiedThreadPlotState {
   readonly stage: FarmPlotStage;
+  /** True when the latest run failed and the user already opened it (calm wilted crop, never ripe harvest). */
+  readonly hasSeenFailure: boolean;
   readonly isSubagentRequest: boolean;
   readonly isUserOnlyRequest: boolean;
   readonly isStopRequested: boolean;
@@ -492,8 +494,15 @@ export function classifyThreadPlotState(
     }
   }
 
+  const hasSeenFailure =
+    !settled &&
+    !snoozed &&
+    stage === "ready" &&
+    (thread.runtime?.status === "failed" || thread.latestRun?.status === "failed");
+
   return {
     stage,
+    hasSeenFailure,
     isSubagentRequest,
     isUserOnlyRequest,
     isStopRequested,
@@ -512,13 +521,14 @@ export function classifyThreadPlotState(
 function selectPlotSprites(input: {
   readonly seed: string;
   readonly stage: FarmPlotStage;
+  readonly hasSeenFailure?: boolean;
   readonly isWorktree: boolean;
   readonly isPinned: boolean;
 }): {
   readonly bedSprite: FarmBedSpriteKey;
   readonly cropSprite: FarmCropSpriteKey | null;
 } {
-  const { seed, stage, isWorktree, isPinned } = input;
+  const { seed, stage, hasSeenFailure = false, isWorktree, isPinned } = input;
 
   if (stage === "settled") {
     return { bedSprite: "bed_barn_crate", cropSprite: null };
@@ -531,7 +541,7 @@ function selectPlotSprites(input: {
   let bedSprite: FarmBedSpriteKey;
   if (isWorktree) {
     bedSprite = "bed_worktree";
-  } else if (stage === "failed") {
+  } else if (stage === "failed" || hasSeenFailure) {
     bedSprite = "bed_tilled_dry";
   } else if (stage === "plan" || isPinned) {
     bedSprite = "bed_greenhouse";
@@ -551,6 +561,10 @@ function selectPlotSprites(input: {
 
   if (bedSprite === "bed_greenhouse") {
     return { bedSprite, cropSprite: null };
+  }
+
+  if (hasSeenFailure) {
+    return { bedSprite, cropSprite: "crop_wilted" };
   }
 
   switch (stage) {
@@ -841,6 +855,7 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       const { bedSprite, cropSprite } = selectPlotSprites({
         seed: thread.id,
         stage: classified.stage,
+        hasSeenFailure: classified.hasSeenFailure,
         isWorktree,
         isPinned,
       });

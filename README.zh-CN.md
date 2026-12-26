@@ -32,7 +32,7 @@
   <a href="https://github.com/Re-Min/soutii/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-2B3D2F?style=flat-square" alt="MIT 开源协议" /></a>
   <img src="https://img.shields.io/badge/desktop-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-7B5434?style=flat-square" alt="桌面平台" />
   <img src="https://img.shields.io/badge/mobile-iOS%20%C2%B7%20Android%20APK-3B5873?style=flat-square" alt="移动平台" />
-  <img src="https://img.shields.io/badge/i18n-11%20种语言-5D7A52?style=flat-square" alt="11 种语言" />
+  <img src="https://img.shields.io/badge/i18n-11%20%E7%A7%8D%E8%AF%AD%E8%A8%80-5D7A52?style=flat-square" alt="11 种语言" />
 </p>
 
 <p align="center">
@@ -150,7 +150,7 @@ flowchart LR
 
 ### 1. 桌面端（macOS / Windows / Linux）
 
-后续发版后可直接从 [GitHub Releases](https://github.com/Re-Min/soutii/releases) 下载各平台安装包；现在也可以直接从源码启动或本地打包：
+前往 **[GitHub Releases（`v0.1.17-beta.1`）](https://github.com/Re-Min/soutii/releases/tag/v0.1.17-beta.1)** 或 **[soutii.com/#download](https://soutii.com/#download)** 直接下载各平台安装包（`.dmg` / `.exe` / `.AppImage` / `.deb` / Android `.apk` / iOS `.ipa` / VPS 服务端包），也可以从源码启动或本地打包：
 
 ```bash
 git clone https://github.com/Re-Min/soutii.git

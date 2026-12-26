@@ -3059,14 +3059,14 @@ html[data-farm-manor="true"][data-theme-id="manor"].dark .farm-ledger .text-mute
   text-shadow: var(--farm-text-shadow-muted);
 }
 
-/* Terraria-style 4-way dark ink outline reserved for primary Manor CTAs with cream foreground. */
-html[data-farm-manor="true"][data-theme-id="manor"]
+/* Terraria-style 4-way dark ink outline reserved for Manor Dark primary CTAs; keep Light crisp & readable (incl. 12px CJK). */
+html[data-farm-manor="true"][data-theme-id="manor"].dark
   .farm-plaque
   [data-slot="button"][class*="bg-primary"],
-html[data-farm-manor="true"][data-theme-id="manor"]
+html[data-farm-manor="true"][data-theme-id="manor"].dark
   .farm-ledger
   [data-slot="button"][class*="bg-primary"] {
-  text-shadow: var(--farm-text-shadow-outlined);
+  text-shadow: 0 1px 0 rgb(14 10 14 / 85%);
 }
 
 /* Clear pressed-state contrast on HUD toggle pills in both Light and Dark modes */
@@ -3078,14 +3078,12 @@ html[data-farm-manor="true"].dark .farm-plaque [aria-pressed="true"] {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 48%, var(--border));
 }
 
-/* Give the floating sidebar trigger a solid plaque pill over the Manor canvas when collapsed or mobile. */
+/* Give the floating sidebar trigger a solid plaque pill over the Manor canvas (no backdrop-filter over 60fps canvas). */
 html[data-farm-manor="true"]
   [data-sidebar-state="collapsed"]
   [data-sidebar-control]
   [data-slot="sidebar-trigger"] {
-  background: color-mix(in srgb, var(--background) 92%, transparent);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--background) 96%, transparent);
   border: 1px solid color-mix(in srgb, var(--border) 82%, #241d22);
   box-shadow:
     inset 0 1px 0 rgb(255 252 242 / 48%),
@@ -3097,7 +3095,7 @@ html[data-farm-manor="true"].dark
   [data-sidebar-state="collapsed"]
   [data-sidebar-control]
   [data-slot="sidebar-trigger"] {
-  background: color-mix(in srgb, var(--card) 92%, transparent);
+  background: color-mix(in srgb, var(--card) 96%, transparent);
   border-color: color-mix(in srgb, var(--border) 80%, #000);
   box-shadow:
     inset 0 1px 0 rgb(244 238 220 / 12%),
@@ -3107,9 +3105,7 @@ html[data-farm-manor="true"].dark
 
 @media (max-width: 767px) {
   html[data-farm-manor="true"] [data-sidebar-control] [data-slot="sidebar-trigger"] {
-    background: color-mix(in srgb, var(--background) 92%, transparent);
-    -webkit-backdrop-filter: blur(8px);
-    backdrop-filter: blur(8px);
+    background: color-mix(in srgb, var(--background) 96%, transparent);
     border: 1px solid color-mix(in srgb, var(--border) 82%, #241d22);
     box-shadow:
       inset 0 1px 0 rgb(255 252 242 / 48%),
@@ -3202,9 +3198,7 @@ html[data-farm-manor="true"].dark
 }
 
 @utility farm-plaque {
-  background: color-mix(in srgb, var(--background) 92%, transparent);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--background) 96%, transparent);
   border: 1px solid color-mix(in srgb, var(--border) 50%, #241d22);
   box-shadow:
     inset 0 1px 0 rgb(255 252 242 / 55%),
@@ -3213,7 +3207,7 @@ html[data-farm-manor="true"].dark
     0 6px 14px -4px rgb(36 29 34 / 28%);
 
   @variant dark {
-    background: color-mix(in srgb, var(--card) 92%, transparent);
+    background: color-mix(in srgb, var(--card) 96%, transparent);
     border-color: color-mix(in srgb, var(--border) 75%, #000);
     box-shadow:
       inset 0 1px 0 rgb(244 238 220 / 12%),
@@ -3224,9 +3218,7 @@ html[data-farm-manor="true"].dark
 }
 
 @utility farm-ledger {
-  background: color-mix(in srgb, var(--card) 96%, transparent);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+  background: color-mix(in srgb, var(--card) 98%, transparent);
   border: 1px solid color-mix(in srgb, var(--border) 50%, #241d22);
   box-shadow:
     inset 0 0 0 2px color-mix(in srgb, var(--border) 65%, transparent),
@@ -3235,7 +3227,7 @@ html[data-farm-manor="true"].dark
     0 12px 24px -8px rgb(36 29 34 / 36%);
 
   @variant dark {
-    background: color-mix(in srgb, var(--card) 95%, transparent);
+    background: color-mix(in srgb, var(--card) 97%, transparent);
     border-color: color-mix(in srgb, var(--border) 75%, #000);
     box-shadow:
       inset 0 0 0 2px color-mix(in srgb, var(--border) 55%, transparent),

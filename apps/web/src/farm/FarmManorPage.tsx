@@ -388,8 +388,8 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
   const [fieldGuideOpen, setFieldGuideOpen] = useState(false);
   const [guideDismissed, setGuideDismissed] = useState(readGuideDismissed);
   const [selectedPreparingStages, setSelectedPreparingStages] = useState<number | null>(null);
-  const [hoveredBuildingId, setHoveredBuildingId] = useState<FarmBuildingId | null>(null);
-  const [cameraSnapshot, setCameraSnapshot] = useState<FarmCameraSnapshot | null>(null);
+  const latestCameraSnapshotRef = useRef<FarmCameraSnapshot | null>(null);
+  const minimapCameraListenerRef = useRef<((snapshot: FarmCameraSnapshot) => void) | null>(null);
   const [transitions, setTransitions] = useState<ReadonlyArray<FarmTransitionEffect>>([]);
   const [renameRequest, setRenameRequest] = useState<{
     readonly threadKey: string;
@@ -400,6 +400,11 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     readonly projectCwd: string | null;
     readonly position: { x: number; y: number };
   } | null>(null);
+
+  const handleCameraSnapshot = useStableCallback((snapshot: FarmCameraSnapshot) => {
+    latestCameraSnapshotRef.current = snapshot;
+    minimapCameraListenerRef.current?.(snapshot);
+  });
 
   const cameraHandleRef = useRef<FarmCameraHandle | null>(null);
   const filterInputRef = useRef<HTMLInputElement | null>(null);
@@ -1098,6 +1103,13 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     setActiveBuildingId((current) => (current === buildingId ? null : buildingId));
   };
 
+  const handleSelectPlotStable = useStableCallback(handleSelectPlot);
+  const handleContextMenuPlotStable = useStableCallback(handleContextMenuPlot);
+  const handleSelectBuildingStable = useStableCallback(handleSelectBuilding);
+  const handlePanToLogical = useStableCallback((u: number, v: number) => {
+    cameraHandleRef.current?.panToLogical(u, v);
+  });
+
   return (
     <SidebarInset className="relative h-dvh overflow-hidden" inert={background || undefined}>
       {!background ? (
@@ -1128,7 +1140,6 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
               transitions,
             })}
         selectedPreparingStages={selectedPreparingStages}
-        hoveredBuildingId={background ? null : hoveredBuildingId}
         buildingLabels={buildingLabels}
         emptyPlotLabel={gt`New task`}
         broadcastMode={broadcastMode}
@@ -1136,17 +1147,16 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         showLabels={showLabels}
         sortMode={sortMode}
         touchSelectMode={touchSelectMode}
-        topSignboardFloorY={66 + extraHudRows * 42}
+        topSignboardFloorY={(isShortLandscape ? 74 : 66) + extraHudRows * 42}
         initialCamera={savedCamera}
         paused={background || isMobilePortrait}
         nowIso={nowIso}
         cameraHandleRef={cameraHandleRef}
-        onSelectPlot={handleSelectPlot}
-        onActivatePlot={handleActivatePlot}
-        onContextMenuPlot={handleContextMenuPlot}
-        onSelectBuilding={handleSelectBuilding}
-        onHoverBuilding={setHoveredBuildingId}
-        onCameraChange={setCameraSnapshot}
+        onSelectPlot={handleSelectPlotStable}
+        onActivatePlot={handleActivatePlotStable}
+        onContextMenuPlot={handleContextMenuPlotStable}
+        onSelectBuilding={handleSelectBuildingStable}
+        onCameraChange={handleCameraSnapshot}
         onCameraStateChange={setSavedCamera}
       />
 
@@ -1167,7 +1177,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
               </h2>
               <p className="text-xs text-muted-foreground">
                 <T>
-                  Farm Manor is designed for landscape mode on phones. Rotate your device
+                  Soutii Manor is designed for landscape mode on phones. Rotate your device
                   horizontally to view the full courtyard.
                 </T>
               </p>
@@ -1236,7 +1246,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
               </div>
             )}
 
-            {!projection.zoomedProject ? (
+            {!projection.zoomedProject && (occupiedPlotCount > 0 || projects.length > 0) ? (
               <div className="flex items-center gap-0.5 border-l border-border/70 pl-1.5">
                 {(["auto", "projects", "threads"] as const).map((mode) => (
                   <Button
@@ -1717,8 +1727,9 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
               selectedPlotKey={selectedPlot?.key ?? null}
               matchedPlotKeys={projection.matchedPlotKeys}
               isDarkMode={isDarkMode}
-              camera={cameraSnapshot}
-              onPanTo={(u, v) => cameraHandleRef.current?.panToLogical(u, v)}
+              cameraSnapshotRef={latestCameraSnapshotRef}
+              cameraListenerRef={minimapCameraListenerRef}
+              onPanTo={handlePanToLogical}
             />
           </div>
         ) : null}

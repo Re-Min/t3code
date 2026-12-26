@@ -183,7 +183,24 @@ describe("farmProjection Phase 1 canonical 17-state model", () => {
     expect(classifyThreadPlotState(guestReq, { now: NOW }).stage).toBe("request");
     expect(classifyThreadPlotState(plan, { now: NOW }).stage).toBe("plan");
     expect(classifyThreadPlotState(failedUnseen, { now: NOW }).stage).toBe("failed");
-    expect(classifyThreadPlotState(failedAlreadySeen, { now: NOW }).stage).toBe("ready");
+    const seenFailedState = classifyThreadPlotState(failedAlreadySeen, { now: NOW });
+    expect(seenFailedState.stage).toBe("ready");
+    expect(seenFailedState.hasSeenFailure).toBe(true);
+    const seenFailedProjection = projectFarmManor({
+      projects: [makeProject(PROJ_A, "Alpha")],
+      threads: [failedAlreadySeen],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      zoomedProjectKey: null,
+      showSettled: false,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+    const seenFailedPlot = seenFailedProjection.plots.find((p) => p.kind === "thread");
+    expect(seenFailedPlot?.cropSprite).toBe("crop_wilted");
     expect(classifyThreadPlotState(limited, { now: NOW }).stage).toBe("limited");
     expect(classifyThreadPlotState(preparing, { now: NOW }).stage).toBe("preparing");
     expect(classifyThreadPlotState(waiting, { now: NOW }).stage).toBe("waiting");

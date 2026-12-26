@@ -150,7 +150,7 @@ flowchart LR
 
 ### 1. Desktop App (macOS, Windows, Linux)
 
-Download installers from [GitHub Releases](https://github.com/Re-Min/soutii/releases) once published, or build locally from source:
+Download ready-to-run installers (`.dmg`, `.exe`, `.AppImage`, `.deb`, Android `.apk`, unsigned iOS `.ipa`, and VPS archive) directly from **[GitHub Releases (`v0.1.17-beta.1`)](https://github.com/Re-Min/soutii/releases/tag/v0.1.17-beta.1)** or **[soutii.com/#download](https://soutii.com/#download)**, or build locally from source:
 
 ```bash
 git clone https://github.com/Re-Min/soutii.git

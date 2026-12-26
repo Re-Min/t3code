@@ -1,7 +1,7 @@
 import { snoozeWakeLabel } from "@t3tools/client-runtime/state/thread-settled";
 import type { ProjectIconColor } from "@t3tools/contracts/project";
 import { useGT } from "gt-react";
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { observeResize } from "~/lib/observeResize";
 import { isMacPlatform } from "~/lib/utils";
 import {
@@ -69,7 +69,7 @@ interface FarmCanvas25DProps {
   readonly matchedPlotKeys?: ReadonlySet<string> | null;
   readonly transitions?: ReadonlyArray<FarmTransitionEffect>;
   readonly selectedPreparingStages?: number | null;
-  readonly hoveredBuildingId: FarmBuildingId | null;
+  readonly hoveredBuildingId?: FarmBuildingId | null;
   readonly buildingLabels: Readonly<Record<FarmBuildingId, string>>;
   readonly emptyPlotLabel: string;
   readonly broadcastMode: boolean;
@@ -97,7 +97,7 @@ interface FarmCanvas25DProps {
   readonly onActivatePlot: (plot: FarmPlotItem) => void;
   readonly onContextMenuPlot?: (plot: FarmPlotItem, position: { x: number; y: number }) => void;
   readonly onSelectBuilding: (buildingId: FarmBuildingId) => void;
-  readonly onHoverBuilding: (buildingId: FarmBuildingId | null) => void;
+  readonly onHoverBuilding?: (buildingId: FarmBuildingId | null) => void;
   readonly onCameraChange?: (snapshot: FarmCameraSnapshot) => void;
   readonly onCameraStateChange?: (camera: {
     readonly cx: number;
@@ -279,161 +279,316 @@ interface SignboardRect {
   readonly height: number;
 }
 
-function measureManorSignboard(
-  ctx: CanvasRenderingContext2D,
-  sx: number,
-  sy: number,
-  text: string,
-  options: { readonly count?: number; readonly compact?: boolean },
-): SignboardRect {
-  const fontSize = options.compact ? 10 : 11;
-  const height = options.compact ? 19 : 23;
-  const padX = options.compact ? 6 : 9;
-  ctx.font = `600 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  const labelWidth = Math.ceil(ctx.measureText(text).width);
-  const countText = options.count !== undefined && options.count > 0 ? String(options.count) : null;
-  const countWidth = countText ? Math.ceil(ctx.measureText(countText).width) + 10 : 0;
-  const gap = countText ? 6 : 0;
-  const width = padX * 2 + labelWidth + gap + countWidth;
-  return {
-    x: Math.round(sx - width / 2),
-    y: Math.round(sy - height / 2),
-    width,
-    height,
-  };
+interface CachedSignboardSprite {
+  readonly canvas: HTMLCanvasElement;
+  readonly boxW: number;
+  readonly height: number;
+  readonly padX: number;
+  readonly padTop: number;
+  readonly logicalW: number;
+  readonly logicalH: number;
 }
 
-function drawManorSignboard(
-  ctx: CanvasRenderingContext2D,
-  sx: number,
-  sy: number,
-  text: string,
-  options: {
-    readonly count?: number;
-    readonly tone: "timber" | "warning" | "error" | "info" | "success";
-    readonly active?: boolean;
-    readonly pointer?: boolean;
-    readonly compact?: boolean;
-  },
-): SignboardRect {
-  const fontSize = options.compact ? 10 : 11;
-  const height = options.compact ? 19 : 23;
-  const padX = options.compact ? 6 : 9;
-  ctx.font = `600 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
+const SIGNBOARD_SPRITE_CACHE_MAX = 256;
+const SIGNBOARD_TEXT_WIDTH_CACHE_MAX = 512;
 
-  const labelWidth = Math.ceil(ctx.measureText(text).width);
-  const countText = options.count !== undefined && options.count > 0 ? String(options.count) : null;
-  const countWidth = countText ? Math.ceil(ctx.measureText(countText).width) + 10 : 0;
-  const gap = countText ? 6 : 0;
-  const boxW = padX * 2 + labelWidth + gap + countWidth;
-  const x = Math.round(sx - boxW / 2);
-  const y = Math.round(sy - height / 2);
+function createSignboardCache() {
+  const sprites = new Map<string, CachedSignboardSprite>();
+  const textWidths = new Map<string, number>();
 
-  // Weathered manor timber-slate plaque so Terraria outlined cream text pops organically
-  let fill = options.active ? "#4a3f38" : "#38322e";
-  const fg = "#faf5e6";
-  let bevel = "#241d22";
-  let highlight = options.active ? "rgba(232, 206, 152, 0.42)" : "rgba(218, 206, 182, 0.22)";
-  const outline = options.active ? "#c8a35c" : "#1c161b";
-  const rivet = options.active ? "#e2c27a" : "#9c8b74";
+  const measureTextCached = (ctx: CanvasRenderingContext2D, font: string, text: string): number => {
+    const key = `${font}|${text}`;
+    const hit = textWidths.get(key);
+    if (hit !== undefined) return hit;
+    ctx.font = font;
+    const width = Math.ceil(ctx.measureText(text).width);
+    if (textWidths.size >= SIGNBOARD_TEXT_WIDTH_CACHE_MAX) {
+      const oldest = textWidths.keys().next().value;
+      if (oldest !== undefined) textWidths.delete(oldest);
+    }
+    textWidths.set(key, width);
+    return width;
+  };
 
-  if (options.tone === "warning") {
-    fill = "#b56a24";
-    bevel = "#7a4212";
-    highlight = "rgba(255, 228, 184, 0.35)";
-  } else if (options.tone === "error") {
-    fill = "#9e3b33";
-    bevel = "#6b221d";
-    highlight = "rgba(255, 208, 200, 0.32)";
-  } else if (options.tone === "info") {
-    fill = "#2d6172";
-    bevel = "#1c404c";
-    highlight = "rgba(194, 238, 248, 0.32)";
-  } else if (options.tone === "success") {
-    fill = "#426c40";
-    bevel = "#2a4729";
-    highlight = "rgba(208, 242, 202, 0.32)";
-  }
+  const measure = (
+    ctx: CanvasRenderingContext2D,
+    sx: number,
+    sy: number,
+    text: string,
+    options: { readonly count?: number; readonly compact?: boolean },
+  ): SignboardRect => {
+    const fontSize = options.compact ? 10 : 11;
+    const height = options.compact ? 19 : 23;
+    const padX = options.compact ? 6 : 9;
+    const font = `600 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    const labelWidth = measureTextCached(ctx, font, text);
+    const countText =
+      options.count !== undefined && options.count > 0 ? String(options.count) : null;
+    const countWidth = countText ? measureTextCached(ctx, font, countText) + 10 : 0;
+    const gap = countText ? 6 : 0;
+    const width = padX * 2 + labelWidth + gap + countWidth;
+    return {
+      x: Math.round(sx - width / 2),
+      y: Math.round(sy - height / 2),
+      width,
+      height,
+    };
+  };
 
-  ctx.save();
-  ctx.fillStyle = "rgba(24, 19, 22, 0.36)";
-  ctx.beginPath();
-  ctx.roundRect(x, y + 2, boxW, height, 4);
-  ctx.fill();
+  const getSprite = (
+    ctx: CanvasRenderingContext2D,
+    dpr: number,
+    text: string,
+    options: {
+      readonly count?: number;
+      readonly tone: "timber" | "warning" | "error" | "info" | "success";
+      readonly active?: boolean;
+      readonly pointer?: boolean;
+      readonly compact?: boolean;
+    },
+  ): CachedSignboardSprite => {
+    const key = `${dpr}|${text}|${options.count ?? ""}|${options.tone}|${options.active ? 1 : 0}|${options.pointer ? 1 : 0}|${options.compact ? 1 : 0}`;
+    const cached = sprites.get(key);
+    if (cached) {
+      // Refresh LRU recency
+      sprites.delete(key);
+      sprites.set(key, cached);
+      return cached;
+    }
 
-  ctx.fillStyle = fill;
-  ctx.beginPath();
-  ctx.roundRect(x, y, boxW, height, 4);
-  ctx.fill();
+    const fontSize = options.compact ? 10 : 11;
+    const height = options.compact ? 19 : 23;
+    const padX = options.compact ? 6 : 9;
+    const font = `600 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    const labelWidth = measureTextCached(ctx, font, text);
+    const countText =
+      options.count !== undefined && options.count > 0 ? String(options.count) : null;
+    const countWidth = countText ? measureTextCached(ctx, font, countText) + 10 : 0;
+    const gap = countText ? 6 : 0;
+    const boxW = padX * 2 + labelWidth + gap + countWidth;
 
-  ctx.fillStyle = bevel;
-  ctx.fillRect(x + 2, y + height - 2, boxW - 4, 2);
-  ctx.fillStyle = highlight;
-  ctx.fillRect(x + 2, y + 1, boxW - 4, 1);
+    const marginX = 2;
+    const marginTop = 2;
+    const marginBottom = options.pointer ? 6 : 3;
+    const logicalW = boxW + marginX * 2;
+    const logicalH = height + marginTop + marginBottom;
 
-  if (!options.compact && options.tone === "timber") {
-    ctx.fillStyle = rivet;
-    ctx.fillRect(x + 3, y + 3, 1.5, 1.5);
-    ctx.fillRect(x + boxW - 4.5, y + 3, 1.5, 1.5);
-    ctx.fillRect(x + 3, y + height - 4.5, 1.5, 1.5);
-    ctx.fillRect(x + boxW - 4.5, y + height - 4.5, 1.5, 1.5);
-  }
+    const spriteCanvas = document.createElement("canvas");
+    spriteCanvas.width = Math.max(1, Math.ceil(logicalW * dpr));
+    spriteCanvas.height = Math.max(1, Math.ceil(logicalH * dpr));
+    const sctx = spriteCanvas.getContext("2d");
 
-  ctx.lineWidth = options.active ? 1.5 : 1;
-  ctx.strokeStyle = outline;
-  ctx.beginPath();
-  ctx.roundRect(x + 0.5, y + 0.5, boxW - 1, height - 1, 4);
-  ctx.stroke();
+    if (sctx) {
+      sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      sctx.font = font;
+      sctx.textAlign = "left";
+      sctx.textBaseline = "middle";
 
-  if (options.pointer) {
-    const px = Math.round(sx);
-    const py = y + height - 1;
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    ctx.moveTo(px - 3.5, py);
-    ctx.lineTo(px + 3.5, py);
-    ctx.lineTo(px, py + 4);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = outline;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(px - 3.5, py + 0.5);
-    ctx.lineTo(px, py + 4);
-    ctx.lineTo(px + 3.5, py + 0.5);
-    ctx.stroke();
-  }
+      const x = marginX;
+      const y = marginTop;
+      const sy = y + height / 2;
+      const sx = x + boxW / 2;
 
-  const textX = x + padX;
-  drawTerrariaText(ctx, text, textX, sy, fg, "#1a1419", "rgba(16, 12, 15, 0.85)");
+      let fill = options.active ? "#4a3f38" : "#38322e";
+      const fg = "#faf5e6";
+      let bevel = "#241d22";
+      let highlight = options.active ? "rgba(232, 206, 152, 0.42)" : "rgba(218, 206, 182, 0.22)";
+      const outline = options.active ? "#c8a35c" : "#1c161b";
+      const rivet = options.active ? "#e2c27a" : "#9c8b74";
 
-  if (countText) {
-    const pillX = textX + labelWidth + gap;
-    const pillY = Math.round(sy - 7);
-    ctx.fillStyle = options.tone === "timber" ? "#3b5873" : "rgba(24, 19, 22, 0.35)";
-    ctx.beginPath();
-    ctx.roundRect(pillX, pillY, countWidth, 14, 3);
-    ctx.fill();
-    ctx.strokeStyle = "#1c161b";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(pillX + 0.5, pillY + 0.5, countWidth - 1, 13);
-    ctx.textAlign = "center";
-    ctx.font = `600 10px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    drawTerrariaText(
-      ctx,
-      countText,
-      pillX + countWidth / 2,
-      sy + 0.5,
-      "#fbf7ec",
-      "#1a1419",
-      "rgba(16, 12, 15, 0.85)",
+      if (options.tone === "warning") {
+        fill = "#b56a24";
+        bevel = "#7a4212";
+        highlight = "rgba(255, 228, 184, 0.35)";
+      } else if (options.tone === "error") {
+        fill = "#9e3b33";
+        bevel = "#6b221d";
+        highlight = "rgba(255, 208, 200, 0.32)";
+      } else if (options.tone === "info") {
+        fill = "#2d6172";
+        bevel = "#1c404c";
+        highlight = "rgba(194, 238, 248, 0.32)";
+      } else if (options.tone === "success") {
+        fill = "#426c40";
+        bevel = "#2a4729";
+        highlight = "rgba(208, 242, 202, 0.32)";
+      }
+
+      sctx.fillStyle = "rgba(24, 19, 22, 0.36)";
+      sctx.beginPath();
+      sctx.roundRect(x, y + 2, boxW, height, 4);
+      sctx.fill();
+
+      sctx.fillStyle = fill;
+      sctx.beginPath();
+      sctx.roundRect(x, y, boxW, height, 4);
+      sctx.fill();
+
+      sctx.fillStyle = bevel;
+      sctx.fillRect(x + 2, y + height - 2, boxW - 4, 2);
+      sctx.fillStyle = highlight;
+      sctx.fillRect(x + 2, y + 1, boxW - 4, 1);
+
+      if (!options.compact && options.tone === "timber") {
+        sctx.fillStyle = rivet;
+        sctx.fillRect(x + 3, y + 3, 1.5, 1.5);
+        sctx.fillRect(x + boxW - 4.5, y + 3, 1.5, 1.5);
+        sctx.fillRect(x + 3, y + height - 4.5, 1.5, 1.5);
+        sctx.fillRect(x + boxW - 4.5, y + height - 4.5, 1.5, 1.5);
+      }
+
+      sctx.lineWidth = options.active ? 1.5 : 1;
+      sctx.strokeStyle = outline;
+      sctx.beginPath();
+      sctx.roundRect(x + 0.5, y + 0.5, boxW - 1, height - 1, 4);
+      sctx.stroke();
+
+      if (options.pointer) {
+        const px = Math.round(sx);
+        const py = y + height - 1;
+        sctx.fillStyle = fill;
+        sctx.beginPath();
+        sctx.moveTo(px - 3.5, py);
+        sctx.lineTo(px + 3.5, py);
+        sctx.lineTo(px, py + 4);
+        sctx.closePath();
+        sctx.fill();
+        sctx.strokeStyle = outline;
+        sctx.lineWidth = 1;
+        sctx.beginPath();
+        sctx.moveTo(px - 3.5, py + 0.5);
+        sctx.lineTo(px, py + 4);
+        sctx.lineTo(px + 3.5, py + 0.5);
+        sctx.stroke();
+      }
+
+      const textX = x + padX;
+      drawTerrariaText(sctx, text, textX, sy, fg, "#1a1419", "rgba(16, 12, 15, 0.85)");
+
+      if (countText) {
+        const pillX = textX + labelWidth + gap;
+        const pillY = Math.round(sy - 7);
+        sctx.fillStyle = options.tone === "timber" ? "#3b5873" : "rgba(24, 19, 22, 0.35)";
+        sctx.beginPath();
+        sctx.roundRect(pillX, pillY, countWidth, 14, 3);
+        sctx.fill();
+        sctx.strokeStyle = "#1c161b";
+        sctx.lineWidth = 1;
+        sctx.strokeRect(pillX + 0.5, pillY + 0.5, countWidth - 1, 13);
+        sctx.textAlign = "center";
+        sctx.font = `600 10px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+        drawTerrariaText(
+          sctx,
+          countText,
+          pillX + countWidth / 2,
+          sy + 0.5,
+          "#fbf7ec",
+          "#1a1419",
+          "rgba(16, 12, 15, 0.85)",
+        );
+      }
+    }
+
+    const sprite: CachedSignboardSprite = {
+      canvas: spriteCanvas,
+      boxW,
+      height,
+      padX: marginX,
+      padTop: marginTop,
+      logicalW,
+      logicalH,
+    };
+    if (sprites.size >= SIGNBOARD_SPRITE_CACHE_MAX) {
+      const oldest = sprites.keys().next().value;
+      if (oldest !== undefined) sprites.delete(oldest);
+    }
+    sprites.set(key, sprite);
+    return sprite;
+  };
+
+  const draw = (
+    ctx: CanvasRenderingContext2D,
+    dpr: number,
+    sx: number,
+    sy: number,
+    text: string,
+    options: {
+      readonly count?: number;
+      readonly tone: "timber" | "warning" | "error" | "info" | "success";
+      readonly active?: boolean;
+      readonly pointer?: boolean;
+      readonly compact?: boolean;
+    },
+  ): SignboardRect => {
+    const sprite = getSprite(ctx, dpr, text, options);
+    const x = Math.round(sx - sprite.boxW / 2);
+    const y = Math.round(sy - sprite.height / 2);
+    ctx.drawImage(
+      sprite.canvas,
+      x - sprite.padX,
+      y - sprite.padTop,
+      sprite.logicalW,
+      sprite.logicalH,
     );
-  }
+    return { x, y, width: sprite.boxW, height: sprite.height };
+  };
 
-  ctx.restore();
-  return { x, y, width: boxW, height };
+  return { measure, draw };
+}
+
+function createBakedMasterCanvas(master: HTMLImageElement, isNight: boolean): HTMLCanvasElement {
+  const off = document.createElement("canvas");
+  off.width = FARM_LOGICAL_WIDTH;
+  off.height = FARM_LOGICAL_HEIGHT;
+  const octx = off.getContext("2d");
+  if (!octx) return off;
+  octx.imageSmoothingEnabled = false;
+  octx.drawImage(master, 0, 0, FARM_LOGICAL_WIDTH, FARM_LOGICAL_HEIGHT);
+  if (isNight) {
+    octx.fillStyle = "rgba(14, 24, 38, 0.36)";
+    octx.fillRect(0, 0, FARM_LOGICAL_WIDTH, FARM_LOGICAL_HEIGHT);
+  }
+  const edgeRgb = isNight ? "44, 52, 38" : "123, 129, 62";
+  const topGrad = octx.createLinearGradient(0, 0, 0, 20);
+  topGrad.addColorStop(0, `rgba(${edgeRgb}, 1)`);
+  topGrad.addColorStop(1, `rgba(${edgeRgb}, 0)`);
+  octx.fillStyle = topGrad;
+  octx.fillRect(0, 0, FARM_LOGICAL_WIDTH, 20);
+
+  const botGrad = octx.createLinearGradient(0, FARM_LOGICAL_HEIGHT - 20, 0, FARM_LOGICAL_HEIGHT);
+  botGrad.addColorStop(0, `rgba(${edgeRgb}, 0)`);
+  botGrad.addColorStop(1, `rgba(${edgeRgb}, 1)`);
+  octx.fillStyle = botGrad;
+  octx.fillRect(0, FARM_LOGICAL_HEIGHT - 20, FARM_LOGICAL_WIDTH, 20);
+
+  const leftGrad = octx.createLinearGradient(0, 0, 22, 0);
+  leftGrad.addColorStop(0, `rgba(${edgeRgb}, 1)`);
+  leftGrad.addColorStop(1, `rgba(${edgeRgb}, 0)`);
+  octx.fillStyle = leftGrad;
+  octx.fillRect(0, 0, 22, FARM_LOGICAL_HEIGHT);
+
+  const rightGrad = octx.createLinearGradient(FARM_LOGICAL_WIDTH - 22, 0, FARM_LOGICAL_WIDTH, 0);
+  rightGrad.addColorStop(0, `rgba(${edgeRgb}, 0)`);
+  rightGrad.addColorStop(1, `rgba(${edgeRgb}, 1)`);
+  octx.fillStyle = rightGrad;
+  octx.fillRect(FARM_LOGICAL_WIDTH - 22, 0, 22, FARM_LOGICAL_HEIGHT);
+  return off;
+}
+
+function createGlowSprite(innerColor: string): HTMLCanvasElement {
+  const size = 64;
+  const off = document.createElement("canvas");
+  off.width = size;
+  off.height = size;
+  const octx = off.getContext("2d");
+  if (!octx) return off;
+  const half = size / 2;
+  const grad = octx.createRadialGradient(half, half, 1, half, half, half);
+  grad.addColorStop(0, innerColor);
+  grad.addColorStop(1, "rgba(255, 196, 104, 0)");
+  octx.fillStyle = grad;
+  octx.fillRect(0, 0, size, size);
+  return off;
 }
 
 function truncateLabel(text: string, maxChars: number): string {
@@ -702,7 +857,7 @@ function resolvePlotOverheadBeacon(
   }
 }
 
-export function FarmCanvas25D({
+export const FarmCanvas25D = memo(function FarmCanvas25D({
   plots,
   buildings,
   helpers,
@@ -716,7 +871,7 @@ export function FarmCanvas25D({
   matchedPlotKeys,
   transitions,
   selectedPreparingStages,
-  hoveredBuildingId,
+  hoveredBuildingId = null,
   buildingLabels,
   emptyPlotLabel,
   broadcastMode,
@@ -740,7 +895,7 @@ export function FarmCanvas25D({
   const gt = useGT();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const scheduleFrameRef = useRef<(() => void) | null>(null);
+  const scheduleFrameRef = useRef<((force?: boolean) => void) | null>(null);
 
   const beaconLabels: FarmBeaconLabels = {
     action: gt`Act`,
@@ -828,7 +983,7 @@ export function FarmCanvas25D({
       onCameraChange,
       onCameraStateChange,
     };
-    scheduleFrameRef.current?.();
+    scheduleFrameRef.current?.(true);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- manages 2D canvas RAF loop, pointer/wheel/contextmenu listeners, and ResizeObserver
@@ -838,6 +993,13 @@ export function FarmCanvas25D({
     if (!container || !canvas) return;
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) return;
+
+    const signboardCache = createSignboardCache();
+    const glowAmber = createGlowSprite("rgba(255, 208, 120, 0.28)");
+    const glowMint = createGlowSprite("rgba(154, 232, 210, 0.24)");
+    const glowCyan = createGlowSprite("rgba(130, 212, 232, 0.22)");
+    let bakedMasterDay: HTMLCanvasElement | null = null;
+    let bakedMasterNight: HTMLCanvasElement | null = null;
 
     const assets: FarmAssetBundle = {
       master: null,
@@ -849,26 +1011,47 @@ export function FarmCanvas25D({
 
     let lastCameraReport = 0;
     let lastReportedCamera: FarmCameraSnapshot | null = null;
+    let lastPersistedCamera: { cx: number; cy: number; zoom: number } | null = null;
     let renderedBuildingSignboards: Array<{
       readonly building: FarmBuildingTelemetry;
       readonly rect: SignboardRect;
     }> = [];
+    let cachedPlotsRef: ReadonlyArray<FarmPlotItem> | null = null;
+    let cachedHitPlots: FarmPlotItem[] = [];
+    let cachedCanvasBounds: { left: number; top: number } | null = null;
+    let emptyActivateTimer: number | null = null;
+    let pendingEmptyPlotKey: string | null = null;
     let rafId = 0;
+    let forceRedraw = true;
+    let lastDrawMs = 0;
+    let lastStepMs = 0;
     let renderFrameRef: ((nowMs: number) => void) | null = null;
-    const scheduleFrame = () => {
+    const scheduleFrame = (force = false) => {
+      if (force) forceRedraw = true;
+      if (document.hidden || propsRef.current.paused) return;
       if (rafId !== 0 || !renderFrameRef) return;
       rafId = window.requestAnimationFrame(renderFrameRef);
+    };
+
+    const clearPendingEmptyActivation = () => {
+      if (emptyActivateTimer !== null) {
+        window.clearTimeout(emptyActivateTimer);
+        emptyActivateTimer = null;
+      }
+      pendingEmptyPlotKey = null;
     };
 
     const loadImageAndRefresh = (src: string, onLoad: (image: HTMLImageElement) => void) => {
       loadImage(src, (img) => {
         onLoad(img);
-        scheduleFrame();
+        scheduleFrame(true);
       });
     };
 
     loadImageAndRefresh(FARM_ASSET_URLS.master, (img) => {
       assets.master = img;
+      bakedMasterDay = createBakedMasterCanvas(img, false);
+      bakedMasterNight = createBakedMasterCanvas(img, true);
     });
     for (const [key, url] of Object.entries(FARM_ASSET_URLS.beds) as Array<
       [FarmBedSpriteKey, string]
@@ -950,7 +1133,7 @@ export function FarmCanvas25D({
       );
       camera.targetCx = Math.min(maxX, Math.max(minX, camera.targetCx));
       camera.targetCy = Math.min(maxY, Math.max(minY, camera.targetCy));
-      scheduleFrame();
+      scheduleFrame(true);
     };
 
     const fitAll = () => {
@@ -984,6 +1167,8 @@ export function FarmCanvas25D({
       camera.baseScale = computeBaseScale(nextW, nextH);
       canvas.width = Math.round(nextW * dpr);
       canvas.height = Math.round(nextH * dpr);
+      const b = canvas.getBoundingClientRect();
+      cachedCanvasBounds = { left: b.left, top: b.top };
       if (!camera.initialized) {
         camera.initialized = true;
         const saved = propsRef.current.initialCamera;
@@ -1002,11 +1187,24 @@ export function FarmCanvas25D({
     const stopResize = observeResize(container, ([entry]) => {
       if (!entry) return;
       syncSize(entry.contentRect.width, entry.contentRect.height);
-      scheduleFrame();
+      scheduleFrame(true);
     });
 
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        lastStepMs = 0;
+        scheduleFrame(true);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     const screenPointFromClient = (clientX: number, clientY: number) => {
-      const bounds = canvas.getBoundingClientRect();
+      const bounds = cachedCanvasBounds ?? canvas.getBoundingClientRect();
       return {
         sx: clientX - bounds.left,
         sy: clientY - bounds.top,
@@ -1037,8 +1235,11 @@ export function FarmCanvas25D({
       const scale = camera.baseScale * camera.zoom;
       const u = camera.cx + (sx - camera.width / 2) / scale;
       const v = camera.cy + (sy - camera.height / 2) / scale;
-      const sortedPlots = [...current.plots].sort((a, b) => b.anchor.v - a.anchor.v);
-      for (const plot of sortedPlots) {
+      if (cachedPlotsRef !== current.plots) {
+        cachedPlotsRef = current.plots;
+        cachedHitPlots = [...current.plots].sort((a, b) => b.anchor.v - a.anchor.v);
+      }
+      for (const plot of cachedHitPlots) {
         if (isInsideIsoDiamond(u, v, plot.anchor.u, plot.anchor.v + 1, 22, 12)) {
           return { kind: "plot" as const, plot };
         }
@@ -1094,14 +1295,17 @@ export function FarmCanvas25D({
     };
 
     const handlePointerDown = (event: PointerEvent) => {
+      const b = canvas.getBoundingClientRect();
+      cachedCanvasBounds = { left: b.left, top: b.top };
       if (event.pointerType === "touch") {
         activeTouches.set(event.pointerId, { x: event.clientX, y: event.clientY });
         pointer.hoveredPlotKey = null;
         if (pointer.hoveredBuilding !== null) {
           pointer.hoveredBuilding = null;
-          propsRef.current.onHoverBuilding(null);
+          propsRef.current.onHoverBuilding?.(null);
         }
         if (activeTouches.size === 2) {
+          clearPendingEmptyActivation();
           try {
             canvas.setPointerCapture(event.pointerId);
           } catch {}
@@ -1114,7 +1318,7 @@ export function FarmCanvas25D({
             pointer.dragging = false;
             pointer.moved = true;
             resetDoubleClick();
-            scheduleFrame();
+            scheduleFrame(true);
             return;
           }
         }
@@ -1160,6 +1364,9 @@ export function FarmCanvas25D({
               camera.targetCy =
                 beforeV - (sy - camera.height / 2) / nextScale - (midY - pinchLastMidY) / nextScale;
               clampCamera();
+              camera.cx = camera.targetCx;
+              camera.cy = camera.targetCy;
+              camera.zoom = camera.targetZoom;
             }
             pinchLastDist = dist;
             pinchLastMidX = midX;
@@ -1178,6 +1385,7 @@ export function FarmCanvas25D({
         const dy = event.clientY - pointer.lastY;
         if (Math.hypot(event.clientX - pointer.downX, event.clientY - pointer.downY) > 4) {
           pointer.moved = true;
+          clearPendingEmptyActivation();
         }
         pointer.lastX = event.clientX;
         pointer.lastY = event.clientY;
@@ -1186,6 +1394,9 @@ export function FarmCanvas25D({
           camera.targetCx -= dx / scale;
           camera.targetCy -= dy / scale;
           clampCamera();
+          // Lock 1:1 to cursor during active drag so panning never trails or feels sticky.
+          camera.cx = camera.targetCx;
+          camera.cy = camera.targetCy;
           canvas.style.cursor = "grabbing";
         }
         return;
@@ -1202,10 +1413,10 @@ export function FarmCanvas25D({
       pointer.hoveredPlotKey = nextPlotKey;
       if (pointer.hoveredBuilding !== nextBuilding) {
         pointer.hoveredBuilding = nextBuilding;
-        propsRef.current.onHoverBuilding(nextBuilding);
+        propsRef.current.onHoverBuilding?.(nextBuilding);
       }
       canvas.style.cursor = hit ? "pointer" : "grab";
-      if (hoverChanged) scheduleFrame();
+      if (hoverChanged) scheduleFrame(true);
     };
 
     const handlePointerUp = (event: PointerEvent) => {
@@ -1214,7 +1425,7 @@ export function FarmCanvas25D({
         pointer.hoveredPlotKey = null;
         if (pointer.hoveredBuilding !== null) {
           pointer.hoveredBuilding = null;
-          propsRef.current.onHoverBuilding(null);
+          propsRef.current.onHoverBuilding?.(null);
         }
         if (pinchActive) {
           if (activeTouches.size === 0) {
@@ -1235,14 +1446,17 @@ export function FarmCanvas25D({
       canvas.style.cursor = event.pointerType === "touch" ? "grab" : hit ? "pointer" : "grab";
       if (wasMoved) {
         resetDoubleClick();
+        scheduleFrame(true);
         return;
       }
       if (!hit) {
+        clearPendingEmptyActivation();
         resetDoubleClick();
         propsRef.current.onSelectPlot(null);
         return;
       }
       if (hit.kind === "building") {
+        clearPendingEmptyActivation();
         resetDoubleClick();
         propsRef.current.onSelectBuilding(hit.building.id);
         return;
@@ -1257,7 +1471,29 @@ export function FarmCanvas25D({
         now - pointer.lastClickTime < 340;
       pointer.lastClickPlotKey = hit.plot.key;
       pointer.lastClickTime = now;
-      if (isDouble || (!hasMultiModifier && hit.plot.kind === "empty")) {
+
+      if (!hasMultiModifier && hit.plot.kind === "empty") {
+        // Coalesce single & double clicks on the empty '+' plot so the 2nd click of a double-click
+        // never accidentally clicks through into the newly opened Add Project dialog underneath.
+        const emptyPlot = hit.plot;
+        if (isDouble && pendingEmptyPlotKey === emptyPlot.key) {
+          clearPendingEmptyActivation();
+          resetDoubleClick();
+          propsRef.current.onActivatePlot(emptyPlot);
+        } else {
+          clearPendingEmptyActivation();
+          pendingEmptyPlotKey = emptyPlot.key;
+          emptyActivateTimer = window.setTimeout(() => {
+            clearPendingEmptyActivation();
+            resetDoubleClick();
+            propsRef.current.onActivatePlot(emptyPlot);
+          }, 190);
+        }
+        return;
+      }
+
+      clearPendingEmptyActivation();
+      if (isDouble) {
         resetDoubleClick();
         propsRef.current.onActivatePlot(hit.plot);
       } else {
@@ -1279,10 +1515,10 @@ export function FarmCanvas25D({
       pointer.hoveredPlotKey = null;
       if (pointer.hoveredBuilding !== null) {
         pointer.hoveredBuilding = null;
-        propsRef.current.onHoverBuilding(null);
+        propsRef.current.onHoverBuilding?.(null);
       }
       canvas.style.cursor = "grab";
-      if (hadHover) scheduleFrame();
+      if (hadHover) scheduleFrame(true);
     };
 
     const handleLostPointerCapture = () => {
@@ -1290,6 +1526,7 @@ export function FarmCanvas25D({
     };
 
     const handleContextMenu = (event: MouseEvent) => {
+      clearPendingEmptyActivation();
       const hit = hitTestClient(event.clientX, event.clientY);
       if (hit?.kind !== "plot" || hit.plot.kind === "empty") return;
       event.preventDefault();
@@ -1302,12 +1539,20 @@ export function FarmCanvas25D({
 
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
+      const rawDelta =
+        event.deltaMode === 1
+          ? event.deltaY * 16
+          : event.deltaMode === 2
+            ? event.deltaY * 320
+            : event.deltaY;
+      const clampedDelta = Math.max(-120, Math.min(120, rawDelta));
+      if (clampedDelta === 0) return;
       const { sx, sy } = screenPointFromClient(event.clientX, event.clientY);
-      // Anchor against target camera state with exact reciprocal zoom steps so rapid ticks never drift.
+      // Continuous exponential zoom scaled to real deltaY so Mac trackpads never slam zoom bounds.
       const prevTargetScale = camera.baseScale * camera.targetZoom;
       const beforeU = camera.targetCx + (sx - camera.width / 2) / prevTargetScale;
       const beforeV = camera.targetCy + (sy - camera.height / 2) / prevTargetScale;
-      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const factor = Math.exp(-clampedDelta * (event.ctrlKey ? 0.0085 : 0.0022));
       camera.targetZoom = Math.min(3.8, Math.max(0.88, camera.targetZoom * factor));
       const nextScale = camera.baseScale * camera.targetZoom;
       camera.targetCx = beforeU - (sx - camera.width / 2) / nextScale;
@@ -1326,8 +1571,30 @@ export function FarmCanvas25D({
 
     const renderFrame = (nowMs: number) => {
       rafId = 0;
-      const timeSec = nowMs * 0.001;
       const current = propsRef.current;
+      if (document.hidden || current.paused) return;
+
+      const dCxRaw = camera.targetCx - camera.cx;
+      const dCyRaw = camera.targetCy - camera.cy;
+      const dZoomRaw = camera.targetZoom - camera.zoom;
+      const cameraWillAnimate =
+        Math.abs(dCxRaw) >= 0.01 || Math.abs(dCyRaw) >= 0.01 || Math.abs(dZoomRaw) >= 0.0005;
+      const hasTransitions = (current.transitions?.length ?? 0) > 0;
+      const hasPointerActivity = pointer.dragging || pinchActive;
+      const needsFastCadence = cameraWillAnimate || hasPointerActivity || hasTransitions;
+
+      // Smart cadence: 60fps max during pan/zoom/transitions, crisp 20fps pixel-art cadence when idle.
+      const minFrameIntervalMs = needsFastCadence ? 15 : 48;
+      if (!forceRedraw && nowMs - lastDrawMs < minFrameIntervalMs) {
+        scheduleFrame(false);
+        return;
+      }
+
+      const dt = lastStepMs > 0 ? Math.min(0.05, (nowMs - lastStepMs) * 0.001) : 1 / 60;
+      lastStepMs = nowMs;
+      lastDrawMs = nowMs;
+      forceRedraw = false;
+      const timeSec = nowMs * 0.001;
 
       // Drop stale hover key immediately when a plot leaves the courtyard (e.g. after Settle).
       if (
@@ -1338,12 +1605,11 @@ export function FarmCanvas25D({
         canvas.style.cursor = pointer.dragging ? "grabbing" : "grab";
       }
 
-      const dCx = camera.targetCx - camera.cx;
-      const dCy = camera.targetCy - camera.cy;
-      const dZoom = camera.targetZoom - camera.zoom;
-      camera.cx = Math.abs(dCx) < 0.01 ? camera.targetCx : camera.cx + dCx * 0.18;
-      camera.cy = Math.abs(dCy) < 0.01 ? camera.targetCy : camera.cy + dCy * 0.18;
-      camera.zoom = Math.abs(dZoom) < 0.0005 ? camera.targetZoom : camera.zoom + dZoom * 0.18;
+      const smoothAlpha = 1 - Math.exp(-14 * dt);
+      camera.cx = Math.abs(dCxRaw) < 0.01 ? camera.targetCx : camera.cx + dCxRaw * smoothAlpha;
+      camera.cy = Math.abs(dCyRaw) < 0.01 ? camera.targetCy : camera.cy + dCyRaw * smoothAlpha;
+      camera.zoom =
+        Math.abs(dZoomRaw) < 0.0005 ? camera.targetZoom : camera.zoom + dZoomRaw * smoothAlpha;
 
       const cameraAnimating =
         Math.abs(camera.targetCx - camera.cx) >= 0.01 ||
@@ -1352,7 +1618,7 @@ export function FarmCanvas25D({
 
       const scale = camera.baseScale * camera.zoom;
 
-      if (current.onCameraChange && (nowMs - lastCameraReport > 80 || !cameraAnimating)) {
+      if (current.onCameraChange && (nowMs - lastCameraReport > 50 || !cameraAnimating)) {
         const viewWidth = camera.width / scale;
         const viewHeight = camera.height / scale;
         const nextSnapshot: FarmCameraSnapshot = {
@@ -1373,11 +1639,24 @@ export function FarmCanvas25D({
           lastCameraReport = nowMs;
           lastReportedCamera = nextSnapshot;
           current.onCameraChange(nextSnapshot);
-          current.onCameraStateChange?.({
-            cx: camera.targetCx,
-            cy: camera.targetCy,
-            zoom: camera.targetZoom,
-          });
+        }
+      }
+
+      // Persist camera target only once pan/zoom settles so dragging never triggers store updates.
+      if (current.onCameraStateChange && !cameraAnimating && !hasPointerActivity) {
+        const nextPersisted = {
+          cx: camera.targetCx,
+          cy: camera.targetCy,
+          zoom: camera.targetZoom,
+        };
+        if (
+          lastPersistedCamera === null ||
+          Math.abs(nextPersisted.cx - lastPersistedCamera.cx) > 0.05 ||
+          Math.abs(nextPersisted.cy - lastPersistedCamera.cy) > 0.05 ||
+          Math.abs(nextPersisted.zoom - lastPersistedCamera.zoom) > 0.001
+        ) {
+          lastPersistedCamera = nextPersisted;
+          current.onCameraStateChange(nextPersisted);
         }
       }
 
@@ -1386,7 +1665,6 @@ export function FarmCanvas25D({
       ctx.imageSmoothingEnabled = false;
 
       const isNight = current.isDarkMode === true;
-      const edgeRgb = isNight ? "44, 52, 38" : "123, 129, 62";
       // Seamless olive-sage meadow (Light) or deep evening pine meadow (Dark) backdrop
       ctx.fillStyle = isNight ? "#2c3426" : "#7b813e";
       ctx.fillRect(0, 0, camera.width, camera.height);
@@ -1396,46 +1674,12 @@ export function FarmCanvas25D({
       ctx.scale(scale, scale);
       ctx.translate(-camera.cx, -camera.cy);
 
-      // 1. Studio nb3 V6.2 2:1 isometric master world with 4-edge seamless blending
-      if (assets.master) {
+      // 1. Pre-baked studio nb3 V6.2 2:1 isometric master world (0 per-frame gradient allocations)
+      const bakedMaster = isNight ? bakedMasterNight : bakedMasterDay;
+      if (bakedMaster) {
+        ctx.drawImage(bakedMaster, 0, 0, FARM_LOGICAL_WIDTH, FARM_LOGICAL_HEIGHT);
+      } else if (assets.master) {
         ctx.drawImage(assets.master, 0, 0, FARM_LOGICAL_WIDTH, FARM_LOGICAL_HEIGHT);
-        if (isNight) {
-          ctx.fillStyle = "rgba(14, 24, 38, 0.36)";
-          ctx.fillRect(0, 0, FARM_LOGICAL_WIDTH, FARM_LOGICAL_HEIGHT);
-        }
-        const topGrad = ctx.createLinearGradient(0, 0, 0, 20);
-        topGrad.addColorStop(0, `rgba(${edgeRgb}, 1)`);
-        topGrad.addColorStop(1, `rgba(${edgeRgb}, 0)`);
-        ctx.fillStyle = topGrad;
-        ctx.fillRect(0, 0, FARM_LOGICAL_WIDTH, 20);
-
-        const botGrad = ctx.createLinearGradient(
-          0,
-          FARM_LOGICAL_HEIGHT - 20,
-          0,
-          FARM_LOGICAL_HEIGHT,
-        );
-        botGrad.addColorStop(0, `rgba(${edgeRgb}, 0)`);
-        botGrad.addColorStop(1, `rgba(${edgeRgb}, 1)`);
-        ctx.fillStyle = botGrad;
-        ctx.fillRect(0, FARM_LOGICAL_HEIGHT - 20, FARM_LOGICAL_WIDTH, 20);
-
-        const leftGrad = ctx.createLinearGradient(0, 0, 22, 0);
-        leftGrad.addColorStop(0, `rgba(${edgeRgb}, 1)`);
-        leftGrad.addColorStop(1, `rgba(${edgeRgb}, 0)`);
-        ctx.fillStyle = leftGrad;
-        ctx.fillRect(0, 0, 22, FARM_LOGICAL_HEIGHT);
-
-        const rightGrad = ctx.createLinearGradient(
-          FARM_LOGICAL_WIDTH - 22,
-          0,
-          FARM_LOGICAL_WIDTH,
-          0,
-        );
-        rightGrad.addColorStop(0, `rgba(${edgeRgb}, 0)`);
-        rightGrad.addColorStop(1, `rgba(${edgeRgb}, 1)`);
-        ctx.fillStyle = rightGrad;
-        ctx.fillRect(FARM_LOGICAL_WIDTH - 22, 0, 22, FARM_LOGICAL_HEIGHT);
       }
 
       // 2. Canal, spillway, and 4-tone Pier lighthouse VFX
@@ -1726,28 +1970,22 @@ export function FarmCanvas25D({
         ctx.stroke();
       }
 
-      // 4b. Dark Mode cozy evening atmosphere: warm amber window, lantern & greenhouse glows
+      // 4b. Dark Mode cozy evening atmosphere: pre-baked glow sprites (0 per-frame radial gradients)
       if (isNight) {
-        const drawGlow = (gx: number, gy: number, r: number, color: string) => {
-          const grad = ctx.createRadialGradient(gx, gy, 1, gx, gy, r);
-          grad.addColorStop(0, color);
-          grad.addColorStop(1, "rgba(255, 196, 104, 0)");
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(gx, gy, r, 0, Math.PI * 2);
-          ctx.fill();
+        const drawGlow = (gx: number, gy: number, r: number, sprite: HTMLCanvasElement) => {
+          ctx.drawImage(sprite, gx - r, gy - r, r * 2, r * 2);
         };
         const pulse = 0.92 + 0.08 * Math.sin(timeSec * 2.1);
-        drawGlow(324, 68, 34 * pulse, "rgba(255, 206, 118, 0.24)");
-        drawGlow(428, 116, 36 * pulse, "rgba(255, 206, 118, 0.26)");
-        drawGlow(516, 160, 34 * pulse, "rgba(255, 198, 110, 0.26)");
-        drawGlow(96, 146, 28 * pulse, "rgba(154, 232, 210, 0.22)");
+        drawGlow(324, 68, 34 * pulse, glowAmber);
+        drawGlow(428, 116, 36 * pulse, glowAmber);
+        drawGlow(516, 160, 34 * pulse, glowAmber);
+        drawGlow(96, 146, 28 * pulse, glowMint);
         for (const plot of current.plots) {
           if (plot.kind === "empty") continue;
           if (plot.bedSprite === "bed_greenhouse" || plot.localServerCount > 0) {
-            drawGlow(plot.anchor.u, plot.anchor.v - 4, 22, "rgba(255, 214, 128, 0.24)");
+            drawGlow(plot.anchor.u, plot.anchor.v - 4, 22, glowAmber);
           } else if (plot.stage === "working" || plot.stage === "preparing") {
-            drawGlow(plot.anchor.u, plot.anchor.v - 2, 18, "rgba(130, 212, 232, 0.20)");
+            drawGlow(plot.anchor.u, plot.anchor.v - 2, 18, glowCyan);
           }
         }
       }
@@ -1767,20 +2005,6 @@ export function FarmCanvas25D({
       ctx.restore();
 
       ctx.imageSmoothingEnabled = true;
-
-      // Whisper-soft morning or twilight vignette framing the manor gently into surrounding chrome
-      const edgeFade = ctx.createRadialGradient(
-        camera.width / 2,
-        camera.height / 2,
-        Math.min(camera.width, camera.height) * 0.38,
-        camera.width / 2,
-        camera.height / 2,
-        Math.max(camera.width, camera.height) * 0.72,
-      );
-      edgeFade.addColorStop(0, "rgba(20, 24, 28, 0)");
-      edgeFade.addColorStop(1, isNight ? "rgba(12, 18, 22, 0.34)" : "rgba(36, 29, 34, 0.14)");
-      ctx.fillStyle = edgeFade;
-      ctx.fillRect(0, 0, camera.width, camera.height);
 
       // Diegetic stone & parchment hanging signboards anchored above the 4 Manor landmarks
       const topFloor = current.topSignboardFloorY ?? 66;
@@ -1813,7 +2037,7 @@ export function FarmCanvas25D({
         if (!bodyVisible) continue;
 
         const label = current.buildingLabels[building.id];
-        const measured = measureManorSignboard(ctx, pos.sx, pos.sy, label, {
+        const measured = signboardCache.measure(ctx, pos.sx, pos.sy, label, {
           count: building.count,
         });
         const clampedSx = Math.min(
@@ -1853,8 +2077,9 @@ export function FarmCanvas25D({
               : building.statusTone === "success" && building.id === "post-office"
                 ? "success"
                 : "timber";
-        const rect = drawManorSignboard(
+        const rect = signboardCache.draw(
           ctx,
+          camera.dpr,
           item.sx,
           item.sy,
           current.buildingLabels[building.id],
@@ -1869,7 +2094,7 @@ export function FarmCanvas25D({
       }
       renderedBuildingSignboards = nextSignboards;
 
-      // Seed collision list with building signboards so plot captions never stack over building plaques.
+      // Seed collision list with building signboards AND drawn plot beacons so plot captions never collide.
       const drawnNameplates: SignboardRect[] = renderedBuildingSignboards.map((s) => s.rect);
       const captionCandidates: Array<{
         readonly plot: FarmPlotItem;
@@ -1894,12 +2119,20 @@ export function FarmCanvas25D({
           : resolvePlotOverheadBeacon(plot, timeSec, current.nowIso, current.beaconLabels);
 
         if (beacon !== null) {
-          drawManorSignboard(ctx, topPos.sx, topPos.sy - 3 + beacon.bob, beacon.text, {
-            ...(beacon.count !== undefined ? { count: beacon.count } : {}),
-            tone: beacon.tone,
-            compact: true,
-            ...(beacon.pointer ? { pointer: true } : {}),
-          });
+          const beaconRect = signboardCache.draw(
+            ctx,
+            camera.dpr,
+            topPos.sx,
+            topPos.sy - 3 + beacon.bob,
+            beacon.text,
+            {
+              ...(beacon.count !== undefined ? { count: beacon.count } : {}),
+              tone: beacon.tone,
+              compact: true,
+              ...(beacon.pointer ? { pointer: true } : {}),
+            },
+          );
+          drawnNameplates.push(beaconRect);
         }
 
         const wantCaption =
@@ -1965,7 +2198,7 @@ export function FarmCanvas25D({
         let drawSy = cand.active
           ? Math.max(topFloor + 2, Math.min(camera.height - 28, cand.sy))
           : cand.sy;
-        const measured = measureManorSignboard(ctx, cand.sx, drawSy, cand.text, {
+        const measured = signboardCache.measure(ctx, cand.sx, drawSy, cand.text, {
           compact: cand.compact,
         });
         const overlapsRect = (r: SignboardRect) =>
@@ -1986,7 +2219,7 @@ export function FarmCanvas25D({
         } else if (drawnNameplates.some(overlapsRect)) {
           continue;
         }
-        const rect = drawManorSignboard(ctx, cand.sx, drawSy, cand.text, {
+        const rect = signboardCache.draw(ctx, camera.dpr, cand.sx, drawSy, cand.text, {
           tone: "timber",
           active: cand.active,
           compact: cand.compact,
@@ -2000,22 +2233,27 @@ export function FarmCanvas25D({
       const hasActiveVfx =
         current.activeWorkCount > 0 ||
         (current.watermillActivity ?? 0) > 0 ||
-        (current.transitions?.length ?? 0) > 0 ||
+        hasTransitions ||
         vfxEmitters.length > 0;
-      const hasPointerActivity = pointer.dragging || pinchActive;
-      if (!current.paused && (cameraAnimating || hasActiveVfx || hasPointerActivity)) {
-        scheduleFrame();
+      if (
+        !document.hidden &&
+        !current.paused &&
+        (cameraAnimating || hasActiveVfx || hasPointerActivity)
+      ) {
+        scheduleFrame(false);
       }
     };
 
     renderFrameRef = renderFrame;
     scheduleFrameRef.current = scheduleFrame;
-    scheduleFrame();
+    scheduleFrame(true);
 
     return () => {
+      clearPendingEmptyActivation();
       renderFrameRef = null;
       scheduleFrameRef.current = null;
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       stopResize();
       canvas.removeEventListener("pointerdown", handlePointerDown);
       canvas.removeEventListener("pointermove", handlePointerMove);
@@ -2036,6 +2274,16 @@ export function FarmCanvas25D({
         aria-label={gt`Interactive isometric manor overview of T3 workspaces`}
         className="block size-full touch-none"
       />
+      {/* Static GPU-composited vignette overlay (replaces 5M-pixel per-frame canvas radial gradient). */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background: isDarkMode
+            ? "radial-gradient(ellipse 72% 72% at 50% 50%, rgba(20, 24, 28, 0) 52%, rgba(12, 18, 22, 0.34) 100%)"
+            : "radial-gradient(ellipse 72% 72% at 50% 50%, rgba(20, 24, 28, 0) 52%, rgba(36, 29, 34, 0.14) 100%)",
+        }}
+      />
     </div>
   );
-}
+});

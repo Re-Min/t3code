@@ -67,14 +67,59 @@ export function findReleaseAssetUrl(
   return hit ? hit.browser_download_url : release.html_url || fallback;
 }
 
-const CACHE_KEY = "soutii-latest-release-v1";
+const CACHE_KEY = "soutii-latest-release-v2";
 
-export async function fetchLatestSoutiiRelease(): Promise<ReleaseInfo | null> {
+// Static release fallback guarantees direct installer links even when a visitor's shared IP/VPN
+// hits GitHub's 60 req/hr unauthenticated REST API rate limit (e.g. during launch spikes).
+export const FALLBACK_RELEASE: ReleaseInfo = {
+  tag_name: "v0.1.17-beta.1",
+  html_url: `${REPO_URL}/releases/tag/v0.1.17-beta.1`,
+  published_at: "2026-12-26T17:11:09Z",
+  assets: [
+    {
+      name: "Soutii-0.1.17-beta.1-arm64.dmg",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-arm64.dmg`,
+      size: 246939228,
+    },
+    {
+      name: "Soutii-0.1.17-beta.1-x64.dmg",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-x64.dmg`,
+      size: 239889677,
+    },
+    {
+      name: "Soutii-0.1.17-beta.1-x64.exe",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-x64.exe`,
+      size: 243060736,
+    },
+    {
+      name: "Soutii-x86_64.AppImage",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-x86_64.AppImage`,
+      size: 267128313,
+    },
+    {
+      name: "Soutii-0.1.17-beta.1-amd64.deb",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-amd64.deb`,
+      size: 226493040,
+    },
+    {
+      name: "Soutii-0.1.17-beta.1-android.apk",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-android.apk`,
+      size: 85020000,
+    },
+    {
+      name: "Soutii-0.1.17-beta.1-ios-unsigned.ipa",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-ios-unsigned.ipa`,
+      size: 82167017,
+    },
+  ],
+};
+
+export async function fetchLatestSoutiiRelease(): Promise<ReleaseInfo> {
   try {
     const cached = sessionStorage.getItem(CACHE_KEY);
     if (cached) {
       const parsed = JSON.parse(cached) as { ts: number; data: ReleaseInfo | null };
-      if (Date.now() - parsed.ts < 10 * 60 * 1000) {
+      if (parsed.data && Date.now() - parsed.ts < 10 * 60 * 1000) {
         return parsed.data;
       }
     }
@@ -83,23 +128,19 @@ export async function fetchLatestSoutiiRelease(): Promise<ReleaseInfo | null> {
   }
 
   try {
-    // Querying the ordered releases list returns 200 [] before the first tag is published (no noisy 404 in console).
     const res = await fetch(`https://api.github.com/repos/${REPO_SLUG}/releases?per_page=5`, {
       headers: { Accept: "application/vnd.github+json" },
     });
     if (!res.ok) {
-      try {
-        sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data: null }));
-      } catch {}
-      return null;
+      return FALLBACK_RELEASE;
     }
     const list = (await res.json()) as (ReleaseInfo & { draft?: boolean })[];
-    const data = Array.isArray(list) ? (list.find((r) => !r.draft) ?? null) : null;
+    const data = (Array.isArray(list) ? list.find((r) => !r.draft) : null) ?? FALLBACK_RELEASE;
     try {
       sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data }));
     } catch {}
     return data;
   } catch {
-    return null;
+    return FALLBACK_RELEASE;
   }
 }

@@ -375,11 +375,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleIssuesClick}
             />
           ) : null}
-          <SidebarUtilityItem
-            icon={<SproutIcon />}
-            label={gt`Farm manor`}
-            onClick={handleFarmClick}
-          />
+          {!isOnFarmPage ? (
+            <SidebarUtilityItem
+              icon={<SproutIcon />}
+              label={gt`Farm manor`}
+              onClick={handleFarmClick}
+            />
+          ) : null}
           {!hiddenEntries.includes("usage") ? (
             <SidebarUtilityItem
               icon={<ChartNoAxesColumnIcon />}

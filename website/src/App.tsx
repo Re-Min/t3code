@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { InteractiveManorStage } from "./components/InteractiveManorStage";
 import { COPY, type Locale, type ThemeMode } from "./lib/i18n";
 import {
+  FALLBACK_RELEASE,
   RELEASES_URL,
   REPO_URL,
   detectUserPlatform,
@@ -46,8 +47,8 @@ function resolveInitialTheme(): ThemeMode {
 export function App() {
   const [locale, setLocale] = useState<Locale>(resolveInitialLocale);
   const [theme, setTheme] = useState<ThemeMode>(resolveInitialTheme);
-  const [release, setRelease] = useState<ReleaseInfo | null>(null);
-  const [releaseChecked, setReleaseChecked] = useState(false);
+  const [release, setRelease] = useState<ReleaseInfo>(FALLBACK_RELEASE);
+  const [releaseChecked, setReleaseChecked] = useState(true);
   const [activeGalleryId, setActiveGalleryId] = useState<string>(() =>
     resolveInitialLocale() === "zh" ? "zh-light" : "daylight",
   );
@@ -86,13 +87,35 @@ export function App() {
   };
 
   const copyCode = async (id: string, text: string) => {
+    let copied = false;
     try {
       await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
       setCopiedId(id);
       showToast(copy.sandbox.toastCopied);
       window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
-    } catch {
-      showToast(copy.sandbox.toastCopied);
+    } else {
+      showToast(
+        locale === "zh"
+          ? "浏览器拦截了剪贴板，请手动选中命令复制。"
+          : "Clipboard blocked by browser — please select and copy manually.",
+      );
     }
   };
 
@@ -137,10 +160,14 @@ export function App() {
       {/* Sticky Wooden RPG HUD Navbar */}
       <header className="manor-nav">
         <div className="container manor-nav-inner">
-          <a href="#top" className="nav-brand" aria-label="Soutii Home">
+          <a
+            href="#top"
+            className="nav-brand"
+            aria-label={locale === "zh" ? "Soutii 首页" : "Soutii Home"}
+          >
             <img
               src="./assets/soutii-logo.png"
-              alt="Soutii crest"
+              alt={locale === "zh" ? "Soutii 徽章" : "Soutii crest"}
               className="nav-brand-crest pixel-art"
             />
             <img
@@ -150,7 +177,7 @@ export function App() {
             />
           </a>
 
-          <nav className="nav-links" aria-label="Primary">
+          <nav className="nav-links" aria-label={locale === "zh" ? "主导航" : "Primary"}>
             <a href="#manor" className="nav-link">
               {copy.nav.manor}
             </a>
@@ -368,7 +395,19 @@ export function App() {
             <div className="gallery-box">
               <div className="gallery-head">
                 <span className="pixel-badge badge-moss">{copy.guideSection.galleryTitle}</span>
-                <div className="gallery-tabs" role="tablist">
+                <div
+                  className="gallery-tabs"
+                  role="tablist"
+                  onKeyDown={(e) => {
+                    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+                    e.preventDefault();
+                    const tabs = copy.guideSection.galleryTabs;
+                    const idx = tabs.findIndex((t) => t.id === activeGallery.id);
+                    const delta = e.key === "ArrowRight" ? 1 : -1;
+                    const next = tabs[(idx + delta + tabs.length) % tabs.length];
+                    if (next) setActiveGalleryId(next.id);
+                  }}
+                >
                   {copy.guideSection.galleryTabs.map((tab) => (
                     <button
                       key={tab.id}
@@ -412,7 +451,11 @@ export function App() {
             <div className="mobile-banner-frame">
               <img
                 src="./assets/screens/mobile-showcase.webp"
-                alt="Soutii iPhone 17 locked-landscape Daylight and Twilight Manor"
+                alt={
+                  locale === "zh"
+                    ? "Soutii iPhone 横屏日间与暮光像素庄园实拍"
+                    : "Soutii iPhone 17 locked-landscape Daylight and Twilight Manor"
+                }
                 loading="lazy"
                 decoding="async"
               />

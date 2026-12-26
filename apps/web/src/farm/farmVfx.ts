@@ -48,15 +48,15 @@ export function drawFarmWaterVfx(
     ctx.fillRect(px, py, t < 0.5 ? 2 : 1, 1);
   }
 
-  // Gentle stepped canal highlight shimmer lines along the 2:1 diagonal stream
+  // Pixel-verified open-water canal highlight shimmer points (≥7px pure teal margin from roof/bridge/pier/boat)
   const ripples: ReadonlyArray<readonly [number, number, number]> = [
-    [392, 16, 0.0],
-    [356, 34, 1.1],
-    [226, 98, 2.0],
-    [164, 128, 0.7],
-    [138, 142, 2.5],
-    [76, 174, 1.6],
-    [42, 192, 0.3],
+    [384, 16, 0.0],
+    [366, 15, 1.1],
+    [240, 86, 2.0],
+    [222, 95, 0.7],
+    [204, 99, 1.6],
+    [132, 142, 2.5],
+    [24, 194, 0.3],
   ];
   for (const [bx, by, offset] of ripples) {
     const wave = Math.sin(timeSec * 2.1 + offset);

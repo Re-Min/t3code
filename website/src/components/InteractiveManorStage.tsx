@@ -454,6 +454,12 @@ interface Props {
   onToast: (msg: string) => void;
 }
 
+function formatDiffStatForLocale(diffStat: string, locale: Locale): string {
+  if (locale !== "zh") return diffStat;
+  if (diffStat === "Ready to sow") return "待播种";
+  return diffStat.replace(/\b(\d+)\s+files?\b/g, "$1 个文件").replace(/\brunning\b/g, "运行中");
+}
+
 export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
   const cabinetRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1054,6 +1060,48 @@ export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
   const selectedBuilding =
     copy.buildingsSection.items.find((b) => b.id === selectedBuildingId) ?? null;
 
+  const handleShareManorScore = async () => {
+    const shareText =
+      locale === "zh"
+        ? `我在 Soutii 16-bit 像素庄园清空了全部待审批任务、丰收 ${harvestCount} 块 AI 编程田地！免费开源，浏览器直接试玩：https://soutii.com`
+        : `I just tended my 16-bit pixel-art coding manor on Soutii (${harvestCount} agent threads harvested, 0 approvals pending)! Try the live 2.5D manor in your browser: https://soutii.com`;
+    try {
+      await navigator.clipboard.writeText(shareText);
+      onToast(
+        locale === "zh"
+          ? "✦ 庄园战绩已复制，快去 X / 朋友圈 / 即刻分享吧！"
+          : "✦ Manor score copied — ready to share on X or Discord!",
+      );
+    } catch {
+      const url = `https://x.com/intent/tweet?text=${encodeURIComponent(shareText)}`;
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  const handleCanvasKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" && e.key !== "Enter") return;
+    e.preventDefault();
+    const order = plots.map((p) => p.id);
+    const curIdx = selectedPlotId ? order.indexOf(selectedPlotId) : -1;
+    if (e.key === "Enter" && selectedPlot) {
+      if (selectedPlot.stage === "approval") handleApprove(selectedPlot);
+      else if (
+        selectedPlot.stage === "ripe" ||
+        selectedPlot.stage === "worktree" ||
+        selectedPlot.stage === "greenhouse"
+      )
+        handleHarvest(selectedPlot);
+      else if (selectedPlot.stage === "wilted") handleRetry(selectedPlot);
+      else if (selectedPlot.stage === "empty") handlePlant(selectedPlot);
+      return;
+    }
+    const delta = e.key === "ArrowRight" ? 1 : -1;
+    const nextId = order[(curIdx + delta + order.length) % order.length] ?? order[0]!;
+    manorSfx.select();
+    setSelectedPlotId(nextId);
+    setSelectedBuildingId(null);
+  };
+
   return (
     <div ref={cabinetRef} className="sandbox-cabinet">
       {/* Top In-Game Manor HUD Bar */}
@@ -1114,9 +1162,18 @@ export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
       {counts.needs === 0 && (
         <div className="quest-banner">
           <span>✦ {copy.sandbox.questComplete}</span>
-          <a href="#download" className="quest-banner-cta">
-            ▶ {copy.nav.download}
-          </a>
+          <div className="quest-banner-actions">
+            <button
+              type="button"
+              className="quest-banner-share"
+              onClick={() => void handleShareManorScore()}
+            >
+              ↗ {locale === "zh" ? "复制战绩分享" : "Share Score"}
+            </button>
+            <a href="#download" className="quest-banner-cta">
+              ▶ {copy.nav.download}
+            </a>
+          </div>
         </div>
       )}
 
@@ -1127,15 +1184,24 @@ export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
             ref={canvasRef}
             width={LOGICAL_W}
             height={LOGICAL_H}
+            tabIndex={0}
             className="sandbox-canvas"
             style={{ cursor: hoveredTarget ? "pointer" : "default" }}
             onPointerMove={handlePointerMove}
             onPointerLeave={() => setHoveredTarget(null)}
             onClick={handleCanvasClick}
-            aria-label="Interactive Soutii 2.5D Pixel-Art Manor"
+            onKeyDown={handleCanvasKeyDown}
+            aria-label={
+              locale === "zh"
+                ? "Soutii 2.5D 交互式像素庄园（方向键切换地块，回车执行）"
+                : "Interactive Soutii 2.5D Pixel-Art Manor (Arrow keys to cycle plots, Enter to act)"
+            }
           />
           <div className="sandbox-hint-strip">{copy.sandbox.hint}</div>
-          <div className="mobile-plot-strip" aria-label="Quick select manor plots">
+          <div
+            className="mobile-plot-strip"
+            aria-label={locale === "zh" ? "快速切换庄园地块与建筑" : "Quick select manor plots"}
+          >
             {plots
               .filter((p) => ["approval", "ripe", "wilted", "worktree", "empty"].includes(p.stage))
               .slice(0, 5)
@@ -1150,7 +1216,7 @@ export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
                         : p.stage === "worktree"
                           ? "🎃"
                           : "+";
-                const shortLabel = (locale === "zh" ? p.titleZh : p.titleEn).slice(0, 14);
+                const label = locale === "zh" ? p.titleZh : p.titleEn;
                 return (
                   <button
                     key={p.id}
@@ -1162,21 +1228,24 @@ export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
                       setSelectedBuildingId(null);
                     }}
                   >
-                    <span>{icon}</span> {shortLabel}
+                    <span>{icon}</span> {label}
                   </button>
                 );
               })}
-            <button
-              type="button"
-              className={`mobile-plot-chip ${selectedBuildingId === "watermill" ? "is-selected" : ""}`}
-              onClick={() => {
-                manorSfx.building();
-                setSelectedBuildingId("watermill");
-                setSelectedPlotId(null);
-              }}
-            >
-              ⚙ {copy.buildingsSection.items[0]?.name}
-            </button>
+            {copy.buildingsSection.items.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                className={`mobile-plot-chip ${selectedBuildingId === b.id ? "is-selected" : ""}`}
+                onClick={() => {
+                  manorSfx.building();
+                  setSelectedBuildingId(b.id);
+                  setSelectedPlotId(null);
+                }}
+              >
+                ⌂ {b.name}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -1226,7 +1295,9 @@ export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
                 </div>
               )}
 
-              <div className="inspector-diff">{selectedPlot.diffStat}</div>
+              <div className="inspector-diff">
+                {formatDiffStatForLocale(selectedPlot.diffStat, locale)}
+              </div>
 
               <div className="inspector-actions">
                 {selectedPlot.stage === "approval" && (

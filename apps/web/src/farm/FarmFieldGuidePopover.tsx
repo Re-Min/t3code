@@ -145,10 +145,10 @@ export function FarmFieldGuidePopover({ onClose, onSelectBuilding }: FarmFieldGu
             </Badge>
           </div>
           <h2 className="truncate text-sm font-semibold text-foreground">
-            <T>Farm Manor Legend</T>
+            <T>Soutii Manor Legend</T>
           </h2>
           <p className="text-2xs text-muted-foreground">
-            <T>Every bed is a live T3 thread or project. Click to inspect; double-click to open.</T>
+            <T>Every bed is a live thread or project. Click to inspect; double-click to open.</T>
           </p>
         </div>
         <Button size="icon-xs" variant="ghost" aria-label={gt`Close field guide`} onClick={onClose}>
@@ -156,88 +156,94 @@ export function FarmFieldGuidePopover({ onClose, onSelectBuilding }: FarmFieldGu
         </Button>
       </div>
 
-      <div className="scrollbar-gutter-both flex max-h-96 flex-col gap-2.5 overflow-y-auto">
-        <section className="flex flex-col gap-1.5 rounded-md border border-border/60 bg-background/45 p-2">
-          <p className="flex items-center gap-1 text-2xs font-medium text-muted-foreground">
-            <SproutIcon className="size-3 text-success" />
-            <T>Beds & crop states</T>
-          </p>
-          <div className="flex flex-col gap-1.5">
-            {plotStates.map((item) => (
-              <div key={item.id} className="flex items-center gap-2 text-xs">
-                <div className="relative flex size-7 shrink-0 items-center justify-center rounded border border-border/50 bg-muted/50">
-                  <img
-                    src={item.bedUrl}
-                    alt=""
-                    aria-hidden
-                    className="size-6 object-contain [image-rendering:pixelated]"
-                  />
-                  {item.cropUrl ? (
+      <div className="relative min-h-0 flex-1">
+        <div className="scrollbar-gutter-both flex max-h-[min(24rem,46dvh)] flex-col gap-2.5 overflow-y-auto pb-5">
+          <section className="flex flex-col gap-1.5 rounded-md border border-border/60 bg-background/45 p-2">
+            <p className="flex items-center gap-1 text-2xs font-medium text-muted-foreground">
+              <SproutIcon className="size-3 text-success" />
+              <T>Beds & crop states</T>
+            </p>
+            <div className="flex flex-col gap-1.5">
+              {plotStates.map((item) => (
+                <div key={item.id} className="flex items-center gap-2 text-xs">
+                  <div className="relative flex size-7 shrink-0 items-center justify-center rounded border border-border/50 bg-muted/50">
                     <img
-                      src={item.cropUrl}
+                      src={item.bedUrl}
                       alt=""
                       aria-hidden
-                      className="absolute inset-0 m-auto size-5 -translate-y-0.5 object-contain [image-rendering:pixelated]"
+                      className="size-6 object-contain [image-rendering:pixelated]"
                     />
-                  ) : null}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <Badge size="sm" variant={item.badgeVariant}>
-                      {item.badge}
-                    </Badge>
+                    {item.cropUrl ? (
+                      <img
+                        src={item.cropUrl}
+                        alt=""
+                        aria-hidden
+                        className="absolute inset-0 m-auto size-5 -translate-y-0.5 object-contain [image-rendering:pixelated]"
+                      />
+                    ) : null}
                   </div>
-                  <p className="mt-0.5 text-2xs leading-tight text-muted-foreground">
-                    {item.summary}
-                  </p>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <Badge size="sm" variant={item.badgeVariant}>
+                        {item.badge}
+                      </Badge>
+                    </div>
+                    <p className="mt-0.5 text-2xs leading-tight text-muted-foreground">
+                      {item.summary}
+                    </p>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        </section>
+              ))}
+            </div>
+          </section>
 
-        <section className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/45 p-2">
-          <p className="text-2xs font-medium text-muted-foreground">
-            <T>Courtyard landmarks</T>
-          </p>
-          {landmarks.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className="flex items-center justify-between gap-2 rounded px-1.5 py-1 text-left transition-colors hover:bg-muted/60"
-              onClick={() => onSelectBuilding(item.id)}
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                {item.icon}
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-medium text-foreground">{item.title}</p>
-                  <p className="truncate text-2xs text-muted-foreground">{item.desc}</p>
+          <section className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/45 p-2">
+            <p className="text-2xs font-medium text-muted-foreground">
+              <T>Courtyard landmarks</T>
+            </p>
+            {landmarks.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="flex items-center justify-between gap-2 rounded px-1.5 py-1 text-left transition-colors hover:bg-muted/60"
+                onClick={() => onSelectBuilding(item.id)}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  {item.icon}
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-medium text-foreground">{item.title}</p>
+                    <p className="truncate text-2xs text-muted-foreground">{item.desc}</p>
+                  </div>
                 </div>
-              </div>
-              <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
-            </button>
-          ))}
-        </section>
-
-        <section className="flex flex-col gap-1.5 rounded-md border border-border/60 bg-background/45 p-2">
-          <p className="flex items-center gap-1 text-2xs font-medium text-muted-foreground">
-            <KeyboardIcon className="size-3" />
-            <T>Shortcuts & gestures</T>
-          </p>
-          <div className="grid grid-cols-2 gap-1 text-2xs">
-            {shortcuts.map((item) => (
-              <div key={item.keys} className="flex items-center gap-1.5">
-                <kbd className="rounded border border-border/80 bg-muted px-1 py-0.5 font-mono text-foreground">
-                  {item.keys}
-                </kbd>
-                <span className="truncate text-muted-foreground">{item.desc}</span>
-              </div>
+                <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
+              </button>
             ))}
-          </div>
-          <p className="text-2xs text-muted-foreground">
-            <T>Drag to pan, scroll or pinch to zoom, Cmd/Ctrl-click to multi-select.</T>
-          </p>
-        </section>
+          </section>
+
+          <section className="flex flex-col gap-1.5 rounded-md border border-border/60 bg-background/45 p-2">
+            <p className="flex items-center gap-1 text-2xs font-medium text-muted-foreground">
+              <KeyboardIcon className="size-3" />
+              <T>Shortcuts & gestures</T>
+            </p>
+            <div className="grid grid-cols-2 gap-1 text-2xs">
+              {shortcuts.map((item) => (
+                <div key={item.keys} className="flex items-center gap-1.5">
+                  <kbd className="rounded border border-border/80 bg-muted px-1 py-0.5 font-mono text-foreground">
+                    {item.keys}
+                  </kbd>
+                  <span className="truncate text-muted-foreground">{item.desc}</span>
+                </div>
+              ))}
+            </div>
+            <p className="text-2xs text-muted-foreground">
+              <T>Drag to pan, scroll or pinch to zoom, Cmd/Ctrl-click to multi-select.</T>
+            </p>
+          </section>
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-card via-card/70 to-transparent"
+        />
       </div>
 
       <div className="flex items-center justify-end border-t border-border/50 pt-2">

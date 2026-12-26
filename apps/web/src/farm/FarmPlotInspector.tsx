@@ -1259,10 +1259,11 @@ function ThreadPlotInspector({
           </div>
         ) : null}
 
-        {plot.stage === "failed" && plot.thread.runtime?.lastError ? (
-          <p className="line-clamp-2 rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-xs text-destructive-foreground">
-            {plot.thread.runtime.lastError}
-          </p>
+        {(plot.stage === "failed" || plot.cropSprite === "crop_wilted") &&
+        plot.thread.runtime?.lastError ? (
+          <div className="rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-xs text-destructive-foreground">
+            <p className="line-clamp-2 break-words">{plot.thread.runtime.lastError}</p>
+          </div>
         ) : null}
 
         {/* Latest assistant message preview for at-a-glance triage (hidden in Broadcast Mode) */}
