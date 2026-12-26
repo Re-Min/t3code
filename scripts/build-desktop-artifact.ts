@@ -3415,6 +3415,10 @@ const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(functio
     if (directory === undefined) break;
     const entries = yield* fs.readDirectoryEntries(directory);
     for (const { name, type } of entries) {
+      // V8 bytecode compile cache prepared by afterPack lives under resources/server-compile-cache.
+      if (name === "server-compile-cache" && path.basename(directory) === "resources") {
+        continue;
+      }
       const entryPath = path.join(directory, name);
       const kind = yield* resolveEntryType(fs, entryPath, type);
       if (kind === "Directory") {
