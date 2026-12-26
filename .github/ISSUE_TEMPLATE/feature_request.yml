@@ -1,0 +1,38 @@
+name: Feature request
+description: Propose a new capability, Manor visualization, or mobile/desktop polish for Soutii.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea that makes orchestrating coding agents in Soutii faster, clearer, or more delightful? Tell us the problem first.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow is awkward or missing today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you envision this working across Manor, desktop, web, or mobile.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target area
+      options:
+        - 2.5D Manor Canvas & Visual States
+        - Thread & Agent Orchestration
+        - Desktop App (macOS / Windows / Linux)
+        - Mobile App (iOS / Android)
+        - Self-Hosting & Remote Access
+        - Localization (i18n)

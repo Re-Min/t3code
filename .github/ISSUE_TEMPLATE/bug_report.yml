@@ -1,41 +1,26 @@
 name: Bug report
-description: Report broken behavior, regressions, crashes, or reliability issues.
+description: Report broken behavior, regressions, layout issues, or crashes in Soutii.
 title: "[Bug]: "
 labels:
   - bug
-  - needs-triage
 body:
   - type: markdown
     attributes:
       value: |
-        Use this form for broken behavior, regressions, crashes, or reliability problems.
-        Feature requests belong in [Discussions](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-        Search existing issues first and keep the report focused on one problem.
-
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: Before submitting
-      options:
-        - label: I searched existing issues and did not find a duplicate.
-          required: true
-        - label: I included enough detail to reproduce or investigate the problem.
-          required: true
+        Thank you for reporting a bug in **Soutii**. Please search existing issues first and keep each report focused on one reproducible problem.
 
   - type: dropdown
-    id: area
+    id: surface
     attributes:
-      label: Area
-      description: Which part of the project is affected?
+      label: Surface
+      description: Which client or subsystem is affected?
       options:
-        - apps/web
-        - apps/server
-        - apps/desktop
-        - apps/mobile
-        - packages/contracts or packages/shared
-        - Build, CI, or release tooling
-        - Docs
-        - Not sure
+        - Manor UI & Web (apps/web)
+        - Desktop App — macOS / Windows / Linux (apps/desktop)
+        - Mobile Shell — iOS / Android (mobile-shell)
+        - Server & Agent Orchestration (apps/server)
+        - Self-Hosting, Packaging, or CI (deploy / .github)
+        - Documentation / Translations
     validations:
       required: true
 
@@ -43,12 +28,11 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Provide a minimal, deterministic repro.
+      description: Provide a minimal, deterministic set of steps.
       placeholder: |
-        1. Start the app with ...
-        2. Open ...
-        3. Disconnect the network
-        4. Reconnect and send another prompt
+        1. Open Soutii Manor in ...
+        2. Click ...
+        3. Observe ...
     validations:
       required: true
 
@@ -56,7 +40,7 @@ body:
     id: expected
     attributes:
       label: Expected behavior
-      placeholder: The thread should resume normally and accept the new message.
+      placeholder: Describe what should have happened.
     validations:
       required: true
 
@@ -64,56 +48,20 @@ body:
     id: actual
     attributes:
       label: Actual behavior
-      placeholder: The composer clears, no new turn starts, and the session stays in a pending state.
+      placeholder: Describe what happened instead.
     validations:
       required: true
-
-  - type: dropdown
-    id: impact
-    attributes:
-      label: Impact
-      description: How bad is this in practice?
-      options:
-        - Blocks work completely
-        - Major degradation or frequent failure
-        - Minor bug or occasional failure
-        - Cosmetic issue
-    validations:
-      required: true
-
-  - type: input
-    id: version
-    attributes:
-      label: Version or commit
-      description: Release version, commit SHA, or branch name if known.
-      placeholder: main @ abc1234
 
   - type: input
     id: environment
     attributes:
       label: Environment
-      description: OS, browser or desktop app version, Node/Bun version, provider/model if relevant.
-      placeholder: macOS 15.3, Chrome 135, Bun 1.3.9, Codex app-server ...
+      description: OS, browser/app version, device model (if mobile), and agent provider/model if relevant.
+      placeholder: macOS 15.4 arm64, Soutii v0.1.17, Claude Code / Codex ...
 
   - type: textarea
     id: logs
     attributes:
-      label: Logs or stack traces
-      description: Paste the most relevant output only. Redact secrets.
+      label: Logs or screenshots
+      description: Paste relevant logs (redact secrets/tokens) or drag-and-drop screenshots.
       render: shell
-
-  - type: upload
-    id: attachments
-    attributes:
-      label: Screenshots, recordings, or supporting files
-      description: Upload screenshots, short recordings, repro archives, or log files. Redact secrets before uploading.
-    validations:
-      required: false
-      accept: ".png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.mov,.webm,.log,.txt,.json,.zip"
-
-  - type: textarea
-    id: workaround
-    attributes:
-      label: Workaround
-      description: If you found a temporary workaround, include it.
-      placeholder: Restarting the provider session clears the stuck state.

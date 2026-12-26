@@ -9,7 +9,7 @@ Run the self-contained Soutii server + Manor web client on a Linux VPS so you ca
 ### 1. Obtain the server runtime
 
 - **From GitHub Releases (easiest — zero host Node/npm needed):**
-  Download the self-contained Linux x64 archive (`t3-<version>-linux-x64.tar.gz`) from `https://github.com/Re-Min/t3code/releases` and unpack it to `/opt/soutii`:
+  Download the self-contained Linux x64 archive (`t3-<version>-linux-x64.tar.gz`) from `https://github.com/Re-Min/soutii/releases` and unpack it to `/opt/soutii`:
   ```bash
   sudo mkdir -p /opt/soutii
   sudo tar -xzf t3-<version>-linux-x64.tar.gz -C /opt/soutii --strip-components=1
@@ -74,16 +74,16 @@ Download `soutii-web-static-<version>.tar.gz` from GitHub Releases (or build loc
 
 - **Local macOS ARM64 DMG**:
   ```bash
-  TMPDIR=/tmp T3CODE_WEB_SOURCEMAP=0 T3CODE_DESKTOP_UPDATE_REPOSITORY="Re-Min/t3code" \
+  TMPDIR=/tmp T3CODE_WEB_SOURCEMAP=0 T3CODE_DESKTOP_UPDATE_REPOSITORY="Re-Min/soutii" \
     node scripts/build-desktop-artifact.ts --platform mac --target dmg --arch arm64 --verbose
   ```
 - **All platforms (macOS arm64 + x64, Windows x64 NSIS, Linux x64 AppImage + `.deb`, plus Linux x64 self-contained VPS archive & static web archive)**:
-  Trigger **Actions → Soutii Cross-Platform Release → Run workflow** on `Re-Min/t3code`, or push a release tag `v<semver>` (e.g. `v0.1.17`).
+  Trigger **Actions → Soutii Cross-Platform Release → Run workflow** on `Re-Min/soutii`, or push a release tag `v<semver>` (e.g. `v0.1.17`).
 - **Complete Coexistence with Official T3 Code**:
   - Bundle ID / AppUserModelID: `com.soutii.manor` (dev: `com.soutii.manor.dev`)
   - Custom URL scheme: `soutii://` (dev: `soutii-dev://`)
   - Electron profile directory: `soutii` (never touches `t3code-v2`)
   - Backend recovery directory: `soutii-backend-recovery` (never touches `t3code-backend-recovery`)
   - Default data directory: `~/.soutii` (never locks `~/.t3`, while honoring `T3CODE_HOME` when explicitly set)
-  - Update feed & download links: `Re-Min/t3code` (never pulls `pingdotgg/t3code` updates)
+  - Update feed & download links: `Re-Min/soutii` (never pulls `pingdotgg/t3code` updates)
 - **Unsigned macOS Note**: Until Apple Developer ID signing & notarization secrets are added to GitHub Actions, macOS Gatekeeper flags ad-hoc signed downloads. Right-click → Open or run `xattr -cr "/Applications/Soutii (Beta).app"` after dragging to `/Applications`.

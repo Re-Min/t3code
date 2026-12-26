@@ -8,7 +8,7 @@ import pickerTemplate from "./frontendPicker.html?raw";
 import unavailableTemplate from "./frontendUnavailable.html?raw";
 
 export const PICKER_ORIGIN = "https://frontend-picker.invalid";
-export const GUIDE = "https://github.com/Re-Min/t3code";
+export const GUIDE = "https://github.com/Re-Min/soutii";
 export const TERMS = "https://soutii.com";
 
 export function pickerHtml(source: string, error?: string) {
