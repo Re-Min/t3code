@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { shownHostPressureKinds } from "@t3tools/client-runtime/host-pressure-dismissals";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
@@ -281,19 +282,25 @@ export function summarizeFarmBuildings(input: SummarizeFarmBuildingsInput): Farm
   // 4. Tool Shed: Host Pressure + Providers + Quotas + MCP + Updates
   let severeHostCount = 0;
   let elevatedHostCount = 0;
+  let actionableHostAlertCount = 0;
   const hotThreadKeys = new Set<string>();
 
   for (const [environmentId, pressure] of input.hostPressureByEnv) {
     if (!connectedEnvIds.has(environmentId)) continue;
     const { elevated, severe } = isHostPressureElevatedOrSevere(pressure);
-    if (!elevated) continue;
+    const actionable = shownHostPressureKinds([], { environmentId, pressure }, 0).length > 0;
     if (severe) severeHostCount += 1;
-    else elevatedHostCount += 1;
-    for (const agent of pressure.heaviestAgents) {
-      if (agent.threadId !== null) {
-        hotThreadKeys.add(
-          scopedThreadKey(scopeThreadRef(environmentId, agent.threadId as ThreadId)),
-        );
+    else if (elevated) elevatedHostCount += 1;
+    if (actionable) {
+      actionableHostAlertCount += 1;
+    }
+    if (elevated || actionable) {
+      for (const agent of pressure.heaviestAgents) {
+        if (agent.threadId !== null) {
+          hotThreadKeys.add(
+            scopedThreadKey(scopeThreadRef(environmentId, agent.threadId as ThreadId)),
+          );
+        }
       }
     }
   }
@@ -316,7 +323,7 @@ export function summarizeFarmBuildings(input: SummarizeFarmBuildingsInput): Farm
     }
   }
 
-  const hostPressureAlertCount = severeHostCount + elevatedHostCount;
+  const hostPressureAlertCount = actionableHostAlertCount;
   const updateCount = (input.desktopUpdateReady ? 1 : 0) + input.providerUpdateCount;
   const chimneyTone: FarmChimneyTone =
     severeHostCount > 0 ? "severe" : elevatedHostCount > 0 ? "elevated" : "normal";

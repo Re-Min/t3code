@@ -39,7 +39,7 @@ export function useShownThreadRouteTarget() {
   }
   return {
     shownTarget: modalOpen ? backgroundTarget : routeTarget,
-    shownFarm: modalOpen ? backgroundFarm : false,
+    shownFarm: modalOpen ? backgroundFarm : routeIsFarm,
     modalOpen,
   };
 }

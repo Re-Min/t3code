@@ -38,6 +38,8 @@ export interface FarmBuildingAnchor {
   readonly v: number;
   readonly hitRadiusX: number;
   readonly hitRadiusY: number;
+  readonly hitTop: number;
+  readonly hitBottom: number;
   readonly badgeOffsetY: number;
 }
 
@@ -108,10 +110,46 @@ export function resolvePlotSlotAnchor(index: number): FarmPlotSlotAnchor {
 }
 
 export const FARM_BUILDINGS: ReadonlyArray<FarmBuildingAnchor> = [
-  { id: "watermill", u: 324, v: 64, hitRadiusX: 44, hitRadiusY: 38, badgeOffsetY: -48 },
-  { id: "pier", u: 96, v: 162, hitRadiusX: 46, hitRadiusY: 36, badgeOffsetY: -56 },
-  { id: "post-office", u: 428, v: 112, hitRadiusX: 44, hitRadiusY: 42, badgeOffsetY: -86 },
-  { id: "tool-shed", u: 516, v: 158, hitRadiusX: 46, hitRadiusY: 38, badgeOffsetY: -50 },
+  {
+    id: "watermill",
+    u: 324,
+    v: 64,
+    hitRadiusX: 46,
+    hitRadiusY: 44,
+    hitTop: 50,
+    hitBottom: 38,
+    badgeOffsetY: -48,
+  },
+  {
+    id: "pier",
+    u: 96,
+    v: 162,
+    hitRadiusX: 48,
+    hitRadiusY: 44,
+    hitTop: 56,
+    hitBottom: 36,
+    badgeOffsetY: -56,
+  },
+  {
+    id: "post-office",
+    u: 428,
+    v: 112,
+    hitRadiusX: 46,
+    hitRadiusY: 56,
+    hitTop: 80,
+    hitBottom: 42,
+    badgeOffsetY: -86,
+  },
+  {
+    id: "tool-shed",
+    u: 516,
+    v: 158,
+    hitRadiusX: 46,
+    hitRadiusY: 44,
+    hitTop: 50,
+    hitBottom: 38,
+    badgeOffsetY: -50,
+  },
 ];
 
 export const FARM_TREE_PITS: ReadonlyArray<FarmTreePitAnchor> = [

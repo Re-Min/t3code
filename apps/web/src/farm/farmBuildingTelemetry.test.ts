@@ -274,4 +274,34 @@ describe("summarizeFarmBuildings Phase 3 infrastructure telemetry", () => {
       true,
     );
   });
+
+  it("keeps plain elevated host pressure in chimneyTone without inflating Tool Shed badge count", () => {
+    const elevatedOnly: HostPressure = {
+      memory: "elevated",
+      disk: "normal",
+      cpu: "normal",
+      io: "normal",
+      heaviestAgents: [],
+    } as unknown as HostPressure;
+
+    const signals = summarizeFarmBuildings({
+      environments: [makeEnv(ENV_LOCAL, "connected")],
+      threads: [],
+      workflowSnapshotsByEnv: new Map(),
+      scheduledTasksByEnv: new Map(),
+      hostPressureByEnv: new Map([[ENV_LOCAL, elevatedOnly]]),
+      providersByEnv: new Map(),
+      mcpFailureCount: 0,
+      desktopUpdateReady: false,
+      providerUpdateCount: 0,
+      portForwardCount: 0,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+    });
+
+    expect(signals.toolShed.chimneyTone).toBe("elevated");
+    expect(signals.toolShed.hostPressureAlertCount).toBe(0);
+    expect(signals.toolShed.count).toBe(0);
+    expect(signals.toolShed.statusTone).toBe("normal");
+  });
 });

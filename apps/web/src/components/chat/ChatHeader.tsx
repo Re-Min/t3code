@@ -310,12 +310,12 @@ export const ChatHeader = memo(function ChatHeader({
           render={
             <button
               type="button"
-              aria-label={gt`Return to Manor`}
+              aria-label={gt`Farm manor`}
               onClick={onOpenManor}
               className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             />
           }
-          label={gt`Return to Manor`}
+          label={gt`Farm manor`}
           side="bottom"
         >
           <SproutIcon className="size-3.5" />

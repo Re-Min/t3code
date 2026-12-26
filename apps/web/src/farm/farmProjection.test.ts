@@ -543,4 +543,46 @@ describe("farmProjection Phase 1 canonical 17-state model", () => {
     expect(projPlot?.runningTerminalCount).toBe(3);
     expect(projPlot?.linkedIssueCount).toBe(1);
   });
+
+  it("omits empty scratch projects in Projects mode while keeping active scratch projects", () => {
+    const scratchProject = {
+      ...makeProject(ProjectId.make("proj-scratch"), "No project"),
+      isScratch: true as const,
+    };
+    const realProject = makeProject(PROJ_A, "Alpha");
+
+    const emptyScratchView = projectFarmManor({
+      projects: [realProject, scratchProject],
+      threads: [makeThread("t-1", PROJ_A)],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "projects",
+      zoomedProjectKey: null,
+      showSettled: false,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+    expect(
+      emptyScratchView.plots.filter((p) => p.kind === "project").map((p) => p.projectId),
+    ).toEqual([PROJ_A]);
+
+    const activeScratchView = projectFarmManor({
+      projects: [realProject, scratchProject],
+      threads: [makeThread("t-1", PROJ_A), makeThread("t-s", scratchProject.id)],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "projects",
+      zoomedProjectKey: null,
+      showSettled: false,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+    expect(
+      activeScratchView.plots.filter((p) => p.kind === "project").map((p) => p.projectId),
+    ).toEqual([PROJ_A, scratchProject.id]);
+  });
 });

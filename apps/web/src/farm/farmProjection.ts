@@ -158,6 +158,8 @@ export interface FarmBuildingTelemetry {
   readonly v: number;
   readonly hitRadiusX: number;
   readonly hitRadiusY: number;
+  readonly hitTop: number;
+  readonly hitBottom: number;
   readonly badgeOffsetY: number;
   readonly count: number;
   readonly statusTone: FarmBuildingBadgeTone;
@@ -812,7 +814,16 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       else threadsByProject.set(pKey, [entry]);
     }
 
-    const projectEntries = filteredProjects.map((project) => {
+    const visibleProjects = filteredProjects.filter((project) => {
+      if (!project.isScratch) return true;
+      const pKey = scopedProjectKey({
+        environmentId: project.environmentId,
+        projectId: project.id,
+      });
+      return (threadsByProject.get(pKey)?.length ?? 0) > 0;
+    });
+
+    const projectEntries = visibleProjects.map((project) => {
       const pKey = scopedProjectKey({
         environmentId: project.environmentId,
         projectId: project.id,

@@ -3021,7 +3021,7 @@ code {
   outline: none;
 }
 
-/* Apply Manor plaque typography tokens on /farm; fallback palette only when no theme is active. */
+/* Apply Manor plaque typography tokens on /farm; respect whichever theme the user picked. */
 html[data-farm-manor="true"] {
   --radius: 0.375rem;
   --control-radius: 0.3125rem;
@@ -3042,86 +3042,6 @@ html[data-farm-manor="true"].dark {
     1px 2px 0 rgb(12 9 12 / 90%);
 }
 
-html[data-farm-manor="true"]:not([data-theme-id]),
-html[data-farm-manor="true"]:not([data-theme-id]) [data-app-sidebar] {
-  --background: #efeae0;
-  --card: #f4f0e6;
-  --popover: #f4f0e6;
-  --foreground: #241d22;
-  --card-foreground: #241d22;
-  --popover-foreground: #241d22;
-  --muted: #e5dfd0;
-  --muted-foreground: #5f5b56;
-  --secondary: #e2dccb;
-  --secondary-foreground: #2c262a;
-  --accent: #d9d2bf;
-  --accent-foreground: #241d22;
-  --border: #bfb8a6;
-  --input: #b5ae9c;
-  --primary: #3b5873;
-  --primary-foreground: #f8f5ec;
-  --ring: #3b5873;
-  --success: #4a7846;
-  --success-foreground: #2a4c28;
-  --warning: #b8732a;
-  --warning-foreground: #7a4614;
-  --info: #316e7e;
-  --info-foreground: #1e4d59;
-  --error: #a84238;
-  --error-foreground: #7e2b24;
-  --destructive: #a84238;
-  --destructive-foreground: #7e2b24;
-  --sidebar: #e9e4d6;
-  --sidebar-foreground: #241d22;
-  --sidebar-muted-foreground: #625d56;
-  --sidebar-border: #c4beb0;
-  --sidebar-control-surface: #ded8c8;
-  --sidebar-row-hover: #dfd9c9;
-  --sidebar-row-active: #f4f0e4;
-  --sidebar-row-selected: #f4f0e4;
-  --sidebar-stage-fade: #e9e4d6;
-}
-
-html[data-farm-manor="true"]:not([data-theme-id]).dark,
-html[data-farm-manor="true"]:not([data-theme-id]).dark [data-app-sidebar] {
-  --background: #232a24;
-  --card: #272f28;
-  --popover: #272f28;
-  --foreground: #ece6d7;
-  --card-foreground: #ece6d7;
-  --popover-foreground: #ece6d7;
-  --muted: #2e3730;
-  --muted-foreground: #a5aa9c;
-  --secondary: #323c34;
-  --secondary-foreground: #ece6d7;
-  --accent: #38443a;
-  --accent-foreground: #f4efe2;
-  --border: #434f44;
-  --input: #4c594d;
-  --primary: #4e6e8c;
-  --primary-foreground: #f6f2e6;
-  --ring: #6e92b2;
-  --success: #6fa062;
-  --success-foreground: #b8e0aa;
-  --warning: #d48c40;
-  --warning-foreground: #f4c686;
-  --info: #4b94a4;
-  --info-foreground: #9edce6;
-  --error: #c45b4e;
-  --error-foreground: #f0a89e;
-  --destructive: #c45b4e;
-  --destructive-foreground: #f0a89e;
-  --sidebar: #1f2620;
-  --sidebar-foreground: #ece6d7;
-  --sidebar-muted-foreground: #9ba294;
-  --sidebar-border: #364137;
-  --sidebar-control-surface: #29322a;
-  --sidebar-row-hover: #2c362e;
-  --sidebar-row-active: #333f35;
-  --sidebar-row-selected: #333f35;
-  --sidebar-stage-fade: #1f2620;
-}
-
 /* Terraria-inspired crisp stepped text relief & ink outlines across Manor UI surfaces */
 html[data-farm-manor="true"] [data-app-sidebar],
 html[data-farm-manor="true"] .farm-plaque,
@@ -3135,16 +3055,30 @@ html[data-farm-manor="true"] .farm-ledger .text-muted-foreground {
   text-shadow: var(--farm-text-shadow-muted);
 }
 
-html[data-farm-manor="true"] .farm-plaque [data-slot="button"][class*="bg-primary"],
-html[data-farm-manor="true"] .farm-ledger [data-slot="button"][class*="bg-primary"],
-html[data-farm-manor="true"] .farm-plaque [data-slot="badge"],
-html[data-farm-manor="true"] .farm-ledger [data-slot="badge"] {
+/* Dark ink outline on primary CTAs only when Manor guarantees light cream primary foreground. */
+html[data-farm-manor="true"][data-theme-id="manor"]
+  .farm-plaque
+  [data-slot="button"][class*="bg-primary"],
+html[data-farm-manor="true"][data-theme-id="manor"]
+  .farm-ledger
+  [data-slot="button"][class*="bg-primary"] {
   text-shadow: var(--farm-text-shadow-outlined);
 }
 
-html[data-farm-manor="true"]:not(.dark) .farm-plaque [data-slot="badge"],
-html[data-farm-manor="true"]:not(.dark) .farm-ledger [data-slot="badge"] {
-  text-shadow: var(--farm-text-shadow);
+/* Keep small 10px dark badges razor-sharp with subtle drop shadow rather than heavy 4-way outline. */
+html[data-farm-manor="true"].dark .farm-plaque [data-slot="badge"],
+html[data-farm-manor="true"].dark .farm-ledger [data-slot="badge"] {
+  text-shadow: var(--farm-text-shadow-muted);
+}
+
+/* Clear pressed-state contrast on parchment HUD pills */
+html[data-farm-manor="true"]:not(.dark) .farm-plaque [aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 34%, var(--border));
+}
+
+.farm-drawer {
+  max-height: calc(100dvh - 4.75rem);
+  overflow-y: auto;
 }
 
 @utility farm-plaque {

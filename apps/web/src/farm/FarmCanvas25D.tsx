@@ -3,6 +3,7 @@ import type { ProjectIconColor } from "@t3tools/contracts/project";
 import { useGT } from "gt-react";
 import { useEffect, useRef } from "react";
 import { observeResize } from "~/lib/observeResize";
+import { isMacPlatform } from "~/lib/utils";
 import {
   FARM_ASSET_URLS,
   FARM_HELPER_WALK_POINTS,
@@ -254,6 +255,37 @@ function drawTerrariaText(
   ctx.fillText(text, rx, ry);
 }
 
+interface SignboardRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+function measureManorSignboard(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  text: string,
+  options: { readonly count?: number; readonly compact?: boolean },
+): SignboardRect {
+  const fontSize = options.compact ? 10 : 11;
+  const height = options.compact ? 19 : 23;
+  const padX = options.compact ? 6 : 9;
+  ctx.font = `600 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  const labelWidth = Math.ceil(ctx.measureText(text).width);
+  const countText = options.count !== undefined && options.count > 0 ? String(options.count) : null;
+  const countWidth = countText ? Math.ceil(ctx.measureText(countText).width) + 10 : 0;
+  const gap = countText ? 6 : 0;
+  const width = padX * 2 + labelWidth + gap + countWidth;
+  return {
+    x: Math.round(sx - width / 2),
+    y: Math.round(sy - height / 2),
+    width,
+    height,
+  };
+}
+
 function drawManorSignboard(
   ctx: CanvasRenderingContext2D,
   sx: number,
@@ -266,7 +298,7 @@ function drawManorSignboard(
     readonly pointer?: boolean;
     readonly compact?: boolean;
   },
-): void {
+): SignboardRect {
   const fontSize = options.compact ? 10 : 11;
   const height = options.compact ? 19 : 23;
   const padX = options.compact ? 6 : 9;
@@ -384,6 +416,7 @@ function drawManorSignboard(
   }
 
   ctx.restore();
+  return { x, y, width: boxW, height };
 }
 
 function truncateLabel(text: string, maxChars: number): string {
@@ -758,6 +791,11 @@ export function FarmCanvas25D({
     };
 
     let lastCameraReport = 0;
+    let lastReportedCamera: FarmCameraSnapshot | null = null;
+    let renderedBuildingSignboards: Array<{
+      readonly building: FarmBuildingTelemetry;
+      readonly rect: SignboardRect;
+    }> = [];
     let rafId = 0;
     let renderFrameRef: ((nowMs: number) => void) | null = null;
     const scheduleFrame = () => {
@@ -900,14 +938,11 @@ export function FarmCanvas25D({
       scheduleFrame();
     });
 
-    const screenToLogical = (clientX: number, clientY: number) => {
+    const screenPointFromClient = (clientX: number, clientY: number) => {
       const bounds = canvas.getBoundingClientRect();
-      const sx = clientX - bounds.left;
-      const sy = clientY - bounds.top;
-      const scale = camera.baseScale * camera.zoom;
       return {
-        u: camera.cx + (sx - camera.width / 2) / scale,
-        v: camera.cy + (sy - camera.height / 2) / scale,
+        sx: clientX - bounds.left,
+        sy: clientY - bounds.top,
       };
     };
 
@@ -916,8 +951,25 @@ export function FarmCanvas25D({
       sy: camera.height / 2 + (v - camera.cy) * scale,
     });
 
-    const hitTest = (u: number, v: number) => {
+    const hitTestClient = (clientX: number, clientY: number) => {
       const current = propsRef.current;
+      const { sx, sy } = screenPointFromClient(clientX, clientY);
+      // Floating building signboards sit above world geometry, so test them first.
+      for (let i = renderedBuildingSignboards.length - 1; i >= 0; i -= 1) {
+        const entry = renderedBuildingSignboards[i]!;
+        const { rect } = entry;
+        if (
+          sx >= rect.x - 3 &&
+          sx <= rect.x + rect.width + 3 &&
+          sy >= rect.y - 3 &&
+          sy <= rect.y + rect.height + 5
+        ) {
+          return { kind: "building" as const, building: entry.building };
+        }
+      }
+      const scale = camera.baseScale * camera.zoom;
+      const u = camera.cx + (sx - camera.width / 2) / scale;
+      const v = camera.cy + (sy - camera.height / 2) / scale;
       const sortedPlots = [...current.plots].sort((a, b) => b.anchor.v - a.anchor.v);
       for (const plot of sortedPlots) {
         if (isInsideIsoDiamond(u, v, plot.anchor.u, plot.anchor.v + 1, 22, 12)) {
@@ -927,7 +979,8 @@ export function FarmCanvas25D({
       for (const building of current.buildings) {
         if (
           Math.abs(u - building.u) <= building.hitRadiusX &&
-          Math.abs(v - building.v) <= building.hitRadiusY
+          v >= building.v - building.hitTop &&
+          v <= building.v + building.hitBottom
         ) {
           return { kind: "building" as const, building };
         }
@@ -935,8 +988,21 @@ export function FarmCanvas25D({
       return null;
     };
 
+    const isMac = isMacPlatform(navigator.platform);
+
+    const cancelDrag = (pointerId?: number) => {
+      if (!pointer.dragging) return;
+      pointer.dragging = false;
+      pointer.moved = false;
+      if (pointerId !== undefined && canvas.hasPointerCapture(pointerId)) {
+        canvas.releasePointerCapture(pointerId);
+      }
+      canvas.style.cursor = "grab";
+    };
+
     const handlePointerDown = (event: PointerEvent) => {
-      if (event.button !== 0) return;
+      // On macOS, Ctrl+LeftClick triggers contextmenu rather than drag or multi-select.
+      if (event.button !== 0 || (isMac && event.ctrlKey)) return;
       canvas.setPointerCapture(event.pointerId);
       pointer.dragging = true;
       pointer.moved = false;
@@ -948,6 +1014,10 @@ export function FarmCanvas25D({
 
     const handlePointerMove = (event: PointerEvent) => {
       if (pointer.dragging) {
+        if (event.buttons === 0) {
+          cancelDrag(event.pointerId);
+          return;
+        }
         const dx = event.clientX - pointer.lastX;
         const dy = event.clientY - pointer.lastY;
         if (Math.hypot(event.clientX - pointer.downX, event.clientY - pointer.downY) > 4) {
@@ -955,16 +1025,17 @@ export function FarmCanvas25D({
         }
         pointer.lastX = event.clientX;
         pointer.lastY = event.clientY;
-        const scale = camera.baseScale * camera.zoom;
-        camera.targetCx -= dx / scale;
-        camera.targetCy -= dy / scale;
-        clampCamera();
-        canvas.style.cursor = "grabbing";
+        if (pointer.moved) {
+          const scale = camera.baseScale * camera.zoom;
+          camera.targetCx -= dx / scale;
+          camera.targetCy -= dy / scale;
+          clampCamera();
+          canvas.style.cursor = "grabbing";
+        }
         return;
       }
 
-      const { u, v } = screenToLogical(event.clientX, event.clientY);
-      const hit = hitTest(u, v);
+      const hit = hitTestClient(event.clientX, event.clientY);
       const nextPlotKey = hit?.kind === "plot" ? hit.plot.key : null;
       const nextBuilding = hit?.kind === "building" ? hit.building.id : null;
       pointer.hoveredPlotKey = nextPlotKey;
@@ -977,16 +1048,15 @@ export function FarmCanvas25D({
 
     const handlePointerUp = (event: PointerEvent) => {
       if (!pointer.dragging) return;
+      const wasMoved = pointer.moved;
       pointer.dragging = false;
+      pointer.moved = false;
       if (canvas.hasPointerCapture(event.pointerId)) {
         canvas.releasePointerCapture(event.pointerId);
       }
-      if (pointer.moved) {
-        canvas.style.cursor = "grab";
-        return;
-      }
-      const { u, v } = screenToLogical(event.clientX, event.clientY);
-      const hit = hitTest(u, v);
+      const hit = hitTestClient(event.clientX, event.clientY);
+      canvas.style.cursor = hit ? "pointer" : "grab";
+      if (wasMoved) return;
       if (!hit) {
         propsRef.current.onSelectPlot(null);
         return;
@@ -995,7 +1065,8 @@ export function FarmCanvas25D({
         propsRef.current.onSelectBuilding(hit.building.id);
         return;
       }
-      const hasMultiModifier = event.metaKey || event.ctrlKey || event.shiftKey;
+      const toggleModifier = isMac ? event.metaKey : event.ctrlKey || event.metaKey;
+      const hasMultiModifier = toggleModifier || event.shiftKey;
       const now = performance.now();
       const isDouble =
         !hasMultiModifier &&
@@ -1007,39 +1078,51 @@ export function FarmCanvas25D({
         propsRef.current.onActivatePlot(hit.plot);
       } else {
         propsRef.current.onSelectPlot(hit.plot, {
-          metaKey: event.metaKey,
-          ctrlKey: event.ctrlKey,
+          metaKey: toggleModifier,
+          ctrlKey: !isMac && event.ctrlKey,
           shiftKey: event.shiftKey,
         });
       }
     };
 
+    const handlePointerCancel = (event: PointerEvent) => {
+      cancelDrag(event.pointerId);
+    };
+
+    const handleLostPointerCapture = () => {
+      cancelDrag();
+    };
+
     const handleContextMenu = (event: MouseEvent) => {
-      const { u, v } = screenToLogical(event.clientX, event.clientY);
-      const hit = hitTest(u, v);
+      const hit = hitTestClient(event.clientX, event.clientY);
       if (hit?.kind !== "plot" || hit.plot.kind === "empty") return;
       event.preventDefault();
-      propsRef.current.onSelectPlot(hit.plot);
+      if (!propsRef.current.multiSelectedKeys?.has(hit.plot.key)) {
+        propsRef.current.onSelectPlot(hit.plot);
+      }
       propsRef.current.onContextMenuPlot?.(hit.plot, { x: event.clientX, y: event.clientY });
     };
 
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
-      const before = screenToLogical(event.clientX, event.clientY);
+      const { sx, sy } = screenPointFromClient(event.clientX, event.clientY);
+      // Anchor against target camera state so rapid wheel ticks never drift off-cursor.
+      const prevTargetScale = camera.baseScale * camera.targetZoom;
+      const beforeU = camera.targetCx + (sx - camera.width / 2) / prevTargetScale;
+      const beforeV = camera.targetCy + (sy - camera.height / 2) / prevTargetScale;
       const factor = event.deltaY < 0 ? 1.12 : 0.89;
       camera.targetZoom = Math.min(3.8, Math.max(0.88, camera.targetZoom * factor));
-      const bounds = canvas.getBoundingClientRect();
-      const sx = event.clientX - bounds.left;
-      const sy = event.clientY - bounds.top;
       const nextScale = camera.baseScale * camera.targetZoom;
-      camera.targetCx = before.u - (sx - camera.width / 2) / nextScale;
-      camera.targetCy = before.v - (sy - camera.height / 2) / nextScale;
+      camera.targetCx = beforeU - (sx - camera.width / 2) / nextScale;
+      camera.targetCy = beforeV - (sy - camera.height / 2) / nextScale;
       clampCamera();
     };
 
     canvas.addEventListener("pointerdown", handlePointerDown);
     canvas.addEventListener("pointermove", handlePointerMove);
     canvas.addEventListener("pointerup", handlePointerUp);
+    canvas.addEventListener("pointercancel", handlePointerCancel);
+    canvas.addEventListener("lostpointercapture", handleLostPointerCapture);
     canvas.addEventListener("contextmenu", handleContextMenu);
     canvas.addEventListener("wheel", handleWheel, { passive: false });
 
@@ -1048,23 +1131,37 @@ export function FarmCanvas25D({
       const timeSec = nowMs * 0.001;
       const current = propsRef.current;
 
-      camera.cx += (camera.targetCx - camera.cx) * 0.18;
-      camera.cy += (camera.targetCy - camera.cy) * 0.18;
-      camera.zoom += (camera.targetZoom - camera.zoom) * 0.18;
+      const dCx = camera.targetCx - camera.cx;
+      const dCy = camera.targetCy - camera.cy;
+      const dZoom = camera.targetZoom - camera.zoom;
+      camera.cx = Math.abs(dCx) < 0.01 ? camera.targetCx : camera.cx + dCx * 0.18;
+      camera.cy = Math.abs(dCy) < 0.01 ? camera.targetCy : camera.cy + dCy * 0.18;
+      camera.zoom = Math.abs(dZoom) < 0.0005 ? camera.targetZoom : camera.zoom + dZoom * 0.18;
 
       const scale = camera.baseScale * camera.zoom;
 
       if (current.onCameraChange && nowMs - lastCameraReport > 80) {
-        lastCameraReport = nowMs;
         const viewWidth = camera.width / scale;
         const viewHeight = camera.height / scale;
-        current.onCameraChange({
+        const nextSnapshot: FarmCameraSnapshot = {
           viewLeft: camera.cx - viewWidth / 2,
           viewTop: camera.cy - viewHeight / 2,
           viewWidth,
           viewHeight,
           zoom: camera.zoom,
-        });
+        };
+        const changed =
+          lastReportedCamera === null ||
+          Math.abs(nextSnapshot.viewLeft - lastReportedCamera.viewLeft) > 0.05 ||
+          Math.abs(nextSnapshot.viewTop - lastReportedCamera.viewTop) > 0.05 ||
+          Math.abs(nextSnapshot.viewWidth - lastReportedCamera.viewWidth) > 0.05 ||
+          Math.abs(nextSnapshot.viewHeight - lastReportedCamera.viewHeight) > 0.05 ||
+          Math.abs(nextSnapshot.zoom - lastReportedCamera.zoom) > 0.001;
+        if (changed) {
+          lastCameraReport = nowMs;
+          lastReportedCamera = nextSnapshot;
+          current.onCameraChange(nextSnapshot);
+        }
       }
 
       ctx.save();
@@ -1364,19 +1461,66 @@ export function FarmCanvas25D({
       ctx.fillRect(0, 0, camera.width, camera.height);
 
       // Diegetic stone & parchment hanging signboards anchored above the 4 Manor landmarks
+      const nextSignboards: Array<{
+        readonly building: FarmBuildingTelemetry;
+        readonly rect: SignboardRect;
+      }> = [];
+      const placedSignboards: Array<{
+        readonly building: FarmBuildingTelemetry;
+        readonly sx: number;
+        sy: number;
+        readonly width: number;
+        readonly height: number;
+        readonly isActive: boolean;
+      }> = [];
+
       for (const building of current.buildings) {
         const isBuildingActive = current.activeBuildingId === building.id;
         const isHovered =
           pointer.hoveredBuilding === building.id || current.hoveredBuildingId === building.id;
+        const bodyPos = logicalToScreen(building.u, building.v, scale);
         const pos = logicalToScreen(building.u, building.v + building.badgeOffsetY, scale);
-        if (
-          pos.sx < 24 ||
-          pos.sx > camera.width - 24 ||
-          pos.sy < 52 ||
-          pos.sy > camera.height - 44
-        ) {
-          continue;
+        // Keep signboards pinned just beneath the top HUD while the building itself stays onscreen.
+        const bodyVisible =
+          bodyPos.sx > -24 &&
+          bodyPos.sx < camera.width + 24 &&
+          bodyPos.sy > 32 &&
+          bodyPos.sy < camera.height + 24;
+        if (!bodyVisible) continue;
+
+        const label = current.buildingLabels[building.id];
+        const measured = measureManorSignboard(ctx, pos.sx, pos.sy, label, {
+          count: building.count,
+        });
+        const clampedSx = Math.min(
+          camera.width - measured.width / 2 - 10,
+          Math.max(measured.width / 2 + 10, pos.sx),
+        );
+        const clampedSy = Math.min(camera.height - 44, Math.max(58, pos.sy));
+        placedSignboards.push({
+          building,
+          sx: clampedSx,
+          sy: clampedSy - (isHovered || isBuildingActive ? 2 : 0),
+          width: measured.width,
+          height: measured.height,
+          isActive: isHovered || isBuildingActive,
+        });
+      }
+
+      // Nudge any overlapping building signboards cleanly apart on compact screens.
+      placedSignboards.sort((a, b) => a.sx - b.sx);
+      for (let i = 1; i < placedSignboards.length; i += 1) {
+        const prev = placedSignboards[i - 1]!;
+        const curr = placedSignboards[i]!;
+        const overlapX = (prev.width + curr.width) / 2 + 6 - Math.abs(curr.sx - prev.sx);
+        const overlapY = (prev.height + curr.height) / 2 + 4 - Math.abs(curr.sy - prev.sy);
+        if (overlapX > 0 && overlapY > 0) {
+          curr.sy = Math.min(camera.height - 44, prev.sy + prev.height + 6);
         }
+      }
+
+      for (const item of placedSignboards) {
+        const { building } = item;
         const tone =
           building.statusTone === "error"
             ? "error"
@@ -1385,19 +1529,21 @@ export function FarmCanvas25D({
               : building.statusTone === "success" && building.id === "post-office"
                 ? "success"
                 : "timber";
-        drawManorSignboard(
+        const rect = drawManorSignboard(
           ctx,
-          pos.sx,
-          pos.sy - (isHovered || isBuildingActive ? 2 : 0),
+          item.sx,
+          item.sy,
           current.buildingLabels[building.id],
           {
             count: building.count,
             tone,
-            active: isHovered || isBuildingActive,
+            active: item.isActive,
             pointer: true,
           },
         );
+        nextSignboards.push({ building, rect });
       }
+      renderedBuildingSignboards = nextSignboards;
 
       // Plot priority beacons & hover/selected/zoomed diegetic nameplates
       for (const plot of current.plots) {
@@ -1464,6 +1610,8 @@ export function FarmCanvas25D({
       canvas.removeEventListener("pointerdown", handlePointerDown);
       canvas.removeEventListener("pointermove", handlePointerMove);
       canvas.removeEventListener("pointerup", handlePointerUp);
+      canvas.removeEventListener("pointercancel", handlePointerCancel);
+      canvas.removeEventListener("lostpointercapture", handleLostPointerCapture);
       canvas.removeEventListener("contextmenu", handleContextMenu);
       canvas.removeEventListener("wheel", handleWheel);
       cameraHandleRef.current = null;

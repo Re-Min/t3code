@@ -64,7 +64,7 @@ import {
   XIcon,
   ZoomInIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { resolveDiscoveredServerUrl } from "~/browser/browserTargetResolver";
 import { openUrlInPreview } from "~/browser/openFileInPreview";
 import { isPreviewAvailableFor } from "~/browser/previewRuntime";
@@ -208,6 +208,7 @@ const selectGuestShare = (thread: EnvironmentThreadStructure | null) =>
 export interface FarmPlotInspectorProps {
   readonly plot: Exclude<FarmPlotItem, { readonly kind: "empty" }>;
   readonly nowIso: string;
+  readonly renameRequestToken?: number | null;
   readonly onClose: () => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
   readonly onZoomProject: (projectKey: string) => void;
@@ -222,6 +223,7 @@ export function FarmPlotInspector(props: FarmPlotInspectorProps) {
         key={props.plot.key}
         plot={props.plot}
         nowIso={props.nowIso}
+        renameRequestToken={props.renameRequestToken ?? null}
         onClose={props.onClose}
         onOpenThread={props.onOpenThread}
         onPreparingStagesChange={props.onPreparingStagesChange}
@@ -243,12 +245,14 @@ export function FarmPlotInspector(props: FarmPlotInspectorProps) {
 function ThreadPlotInspector({
   plot,
   nowIso,
+  renameRequestToken,
   onClose,
   onOpenThread,
   onPreparingStagesChange,
 }: {
   readonly plot: FarmThreadPlot;
   readonly nowIso: string;
+  readonly renameRequestToken: number | null;
   readonly onClose: () => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
   readonly onPreparingStagesChange?: ((stagesDone: number | null) => void) | undefined;
@@ -354,9 +358,51 @@ function ThreadPlotInspector({
   const { canForceStop, stoppingThreadId, forceStopThread } = useForceStopThread(
     plot.environmentId,
   );
+  const [renamingTitle, setRenamingTitle] = useState<string | null>(null);
+  const [handledRenameToken, setHandledRenameToken] = useState<number | null>(null);
+  const renameCommittedRef = useRef(false);
+
+  const startRename = () => {
+    if (!canOperate) return;
+    renameCommittedRef.current = false;
+    setRenamingTitle(plot.label);
+  };
+
+  if (renameRequestToken !== null && renameRequestToken !== handledRenameToken) {
+    setHandledRenameToken(renameRequestToken);
+    if (canOperate) {
+      setRenamingTitle(plot.label);
+    }
+  }
+
+  const commitRename = (rawTitle: string) => {
+    setRenamingTitle(null);
+    if (!canOperate) return;
+    const trimmed = rawTitle.trim();
+    if (trimmed.length === 0) {
+      toastManager.add({ type: "warning", title: gt`Thread title cannot be empty` });
+      return;
+    }
+    if (trimmed === plot.label) return;
+    void updateMetadata({
+      environmentId: plot.environmentId,
+      input: { threadId: plot.threadId, title: trimmed },
+    }).then((result) => {
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        toastManager.add({
+          type: "error",
+          title: gt`Failed to rename thread`,
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
+        });
+      }
+    });
+  };
+
   const actionMenu = useThreadActionMenu({
     threadRef,
-    projectCwd: plot.worktreePath,
+    projectCwd: gitCwd,
+    onStartRename: canOperate ? startRename : undefined,
     canShareWithGuest: true,
   });
 
@@ -758,7 +804,42 @@ function ThreadPlotInspector({
               <WorkingDurationTag startedAt={plot.workingStartedAt} />
             ) : null}
           </div>
-          <h2 className="truncate text-sm font-semibold text-foreground">{plot.label}</h2>
+          {renamingTitle !== null ? (
+            <input
+              autoFocus
+              dir="auto"
+              aria-label={gt`Thread title`}
+              className="w-full rounded-sm bg-background/80 px-1.5 py-0.5 text-sm font-semibold text-foreground outline-none ring-1 ring-ring"
+              defaultValue={renamingTitle}
+              onFocus={(event) => {
+                renameCommittedRef.current = false;
+                event.currentTarget.select();
+              }}
+              onBlur={(event) => {
+                if (renameCommittedRef.current) return;
+                commitRename(event.currentTarget.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  renameCommittedRef.current = true;
+                  commitRename(event.currentTarget.value);
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  renameCommittedRef.current = true;
+                  setRenamingTitle(null);
+                }
+              }}
+            />
+          ) : (
+            <h2
+              className="truncate text-sm font-semibold text-foreground"
+              onDoubleClick={canOperate ? startRename : undefined}
+            >
+              {plot.label}
+            </h2>
+          )}
           <p className="truncate text-xs text-muted-foreground">
             {plot.projectTitle}
             {plot.branch ? ` · ${plot.branch}` : ""}
@@ -1392,7 +1473,11 @@ function ThreadPlotInspector({
               aria-label={gt`More thread actions`}
               onClick={(event) => {
                 const rect = event.currentTarget.getBoundingClientRect();
-                actionMenu.openMenu({ x: rect.left, y: rect.top - 4 });
+                // Spawn left/above trigger so the menu never covers the button or puts Archive under the cursor.
+                actionMenu.openMenu({
+                  x: Math.max(8, rect.left - 248),
+                  y: Math.max(8, rect.top - 460),
+                });
               }}
             >
               <EllipsisIcon />
@@ -1431,7 +1516,13 @@ function ProjectPlotInspector({
               {stageLabel(plot.stage)}
             </Badge>
             <Badge size="sm" variant="secondary">
-              {plot.threadCount} <T>threads</T>
+              {gt`${plural(
+                { count: plot.threadCount },
+                {
+                  one: part`${{ count: plot.threadCount }} thread`,
+                  other: part`${{ count: plot.threadCount }} threads`,
+                },
+              )}`}
             </Badge>
             {plot.attentionCount + plot.failedCount + plot.limitedCount > 0 ? (
               <Badge size="sm" variant="warning">

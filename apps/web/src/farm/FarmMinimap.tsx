@@ -33,6 +33,15 @@ export function FarmMinimap({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.round(MINIMAP_W * dpr);
+    const targetH = Math.round(MINIMAP_H * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
     const sx = MINIMAP_W / FARM_LOGICAL_WIDTH;
     const sy = MINIMAP_H / FARM_LOGICAL_HEIGHT;
 
@@ -98,14 +107,19 @@ export function FarmMinimap({
     }
 
     if (camera) {
-      ctx.strokeStyle = "rgba(248, 244, 230, 0.88)";
-      ctx.lineWidth = 1;
-      ctx.strokeRect(
-        camera.viewLeft * sx,
-        camera.viewTop * sy,
-        camera.viewWidth * sx,
-        camera.viewHeight * sy,
+      const x1 = Math.max(1, Math.min(MINIMAP_W - 2, camera.viewLeft * sx));
+      const y1 = Math.max(1, Math.min(MINIMAP_H - 2, camera.viewTop * sy));
+      const x2 = Math.max(
+        x1 + 2,
+        Math.min(MINIMAP_W - 1, (camera.viewLeft + camera.viewWidth) * sx),
       );
+      const y2 = Math.max(
+        y1 + 2,
+        Math.min(MINIMAP_H - 1, (camera.viewTop + camera.viewHeight) * sy),
+      );
+      ctx.strokeStyle = "rgba(248, 244, 230, 0.92)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
     }
 
     // Tiny cartographer compass N badge in top-right corner
@@ -129,6 +143,13 @@ export function FarmMinimap({
     onPanTo(u, v);
   };
 
+  const stopDragging = (element: HTMLCanvasElement, pointerId?: number) => {
+    draggingRef.current = false;
+    if (pointerId !== undefined && element.hasPointerCapture(pointerId)) {
+      element.releasePointerCapture(pointerId);
+    }
+  };
+
   return (
     <div className="farm-map-frame overflow-hidden rounded-md p-1">
       <canvas
@@ -136,7 +157,7 @@ export function FarmMinimap({
         width={MINIMAP_W}
         height={MINIMAP_H}
         aria-label={gt`Manor minimap`}
-        className="block h-22 w-40 cursor-crosshair rounded-xs"
+        className="block aspect-video w-40 cursor-crosshair rounded-xs"
         onPointerDown={(event) => {
           draggingRef.current = true;
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -144,13 +165,20 @@ export function FarmMinimap({
         }}
         onPointerMove={(event) => {
           if (!draggingRef.current) return;
+          if (event.buttons === 0) {
+            stopDragging(event.currentTarget, event.pointerId);
+            return;
+          }
           panFromClient(event.clientX, event.clientY);
         }}
         onPointerUp={(event) => {
-          draggingRef.current = false;
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-            event.currentTarget.releasePointerCapture(event.pointerId);
-          }
+          stopDragging(event.currentTarget, event.pointerId);
+        }}
+        onPointerCancel={(event) => {
+          stopDragging(event.currentTarget, event.pointerId);
+        }}
+        onLostPointerCapture={(event) => {
+          stopDragging(event.currentTarget);
         }}
       />
     </div>

@@ -22,7 +22,7 @@ import {
 import { useState } from "react";
 import { requestCustomSnooze } from "~/components/customSnoozeDialogStore";
 import { pickSnoozePreset, resolveSnoozePresets } from "~/components/Sidebar.snooze";
-import { openThreadGroupDialog } from "~/components/ThreadGroupDialog";
+import { joinableGroups, openThreadGroupDialog } from "~/components/ThreadGroupDialog";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
@@ -30,25 +30,16 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { toastManager } from "~/components/ui/toast";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useThreadActions } from "~/hooks/useThreadActions";
-import { cn } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
 import { useThreadSelectionStore } from "~/threadSelectionStore";
 
 export interface FarmBatchActionBarProps {
   readonly selectedThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly nowIso: string;
-  readonly hasUndoNotice: boolean;
-  readonly hasInspector: boolean;
   readonly onClear: () => void;
 }
 
-export function FarmBatchActionBar({
-  selectedThreads,
-  nowIso,
-  hasUndoNotice,
-  hasInspector,
-  onClear,
-}: FarmBatchActionBarProps) {
+export function FarmBatchActionBar({ selectedThreads, nowIso, onClear }: FarmBatchActionBarProps) {
   const gt = useGT();
   const m = useMessages();
   const threadActions = useThreadActions();
@@ -68,6 +59,7 @@ export function FarmBatchActionBar({
   const archivableThreads = selectedThreads.filter(
     (thread) => threadRuntimeCanArchive(thread.runtime) && (thread.runningSubagentCount ?? 0) === 0,
   );
+  const canGroup = joinableGroups(selectedThreads) !== null;
 
   const primaryEnvId = selectedThreads[0]!.environmentId;
   const snoozePresets = resolveSnoozePresets(new Date(nowIso), timestampFormat, primaryEnvId, m);
@@ -128,14 +120,18 @@ export function FarmBatchActionBar({
     if (busyAction !== null) return;
     setBusyAction("pin");
     if (allPinned) {
-      const confirmation =
-        pinnedThreads.length > 1
-          ? threadActions.requestThreadsUnpinConfirmation(pinnedThreads.length)
-          : undefined;
+      const confirmationPromise = threadActions.requestThreadsUnpinConfirmation(
+        pinnedThreads.length,
+      );
+      const confirmation = await confirmationPromise;
+      if (confirmation._tag === "Failure" || !confirmation.value) {
+        setBusyAction(null);
+        return;
+      }
       for (const thread of pinnedThreads) {
         await threadActions.confirmAndUnpinThread(
           scopeThreadRef(thread.environmentId, thread.id),
-          confirmation,
+          confirmationPromise,
         );
       }
     } else {
@@ -186,7 +182,13 @@ export function FarmBatchActionBar({
                 other: part`Delete ${{ count }} threads?`,
               },
             )}`,
-            gt`This permanently clears conversation history for these threads.`,
+            gt`${plural(
+              { count },
+              {
+                one: "This permanently clears conversation history for this thread.",
+                other: "This permanently clears conversation history for these threads.",
+              },
+            )}`,
           ].join("\n"),
           { variant: "destructive" },
         ),
@@ -218,17 +220,11 @@ export function FarmBatchActionBar({
   };
 
   return (
-    <div
-      className={cn(
-        "pointer-events-none absolute left-3 z-20 flex justify-center px-2 transition-all",
-        hasInspector ? "right-3 lg:right-92" : "right-3",
-        hasUndoNotice ? "bottom-14" : "bottom-3",
-      )}
-    >
+    <div className="pointer-events-none flex w-full justify-center">
       <div
         role="toolbar"
         aria-label={gt`Batch thread actions`}
-        className="pointer-events-auto farm-plaque flex flex-wrap items-center gap-1 rounded-md px-2 py-1"
+        className="pointer-events-auto farm-plaque flex flex-wrap items-center justify-center gap-1 rounded-md px-2 py-1"
       >
         <Badge size="default" variant="info">
           {gt`${plural(
@@ -267,7 +263,7 @@ export function FarmBatchActionBar({
               </Button>
             }
           />
-          <MenuPopup side="top" align="center" width="content">
+          <MenuPopup side="bottom" align="center" width="content">
             {snoozePresets.map((preset) => (
               <MenuItem key={preset.id} onClick={() => void handleBatchSnooze(preset.id)}>
                 <span className="flex w-full items-center justify-between gap-4">
@@ -295,12 +291,19 @@ export function FarmBatchActionBar({
           <span>{allPinned ? <T>Unpin</T> : <T>Pin</T>}</span>
         </Button>
 
-        <Button size="xs" variant="ghost" disabled={busyAction !== null} onClick={handleBatchGroup}>
-          <FolderPlusIcon />
-          <span>
-            <T>Group</T>
-          </span>
-        </Button>
+        {canGroup ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={busyAction !== null}
+            onClick={handleBatchGroup}
+          >
+            <FolderPlusIcon />
+            <span>
+              <T>Group</T>
+            </span>
+          </Button>
+        ) : null}
 
         <Button
           size="xs"

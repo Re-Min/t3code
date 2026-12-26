@@ -3127,8 +3127,11 @@ function OpenCommandPaletteDialog(props: {
         : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
           getCommandPaletteInputPlaceholder(paletteMode, messages));
   const isSubmenu = paletteMode === "submenu" || paletteMode === "submenu-browse";
+  const closesDirectlyOnEscape =
+    viewStack.length === 1 &&
+    (props.openIntent?.kind === "add-project" || props.openIntent?.kind === "new-thread-in");
   const handleSubmenuEscape = useStableCallback((): boolean => {
-    if (!isSubmenu) return false;
+    if (!isSubmenu || closesDirectlyOnEscape) return false;
     popView();
     return true;
   });
@@ -3771,8 +3774,8 @@ function OpenCommandPaletteDialog(props: {
       }}
       onValueChange={(nextQuery, { event }) => handleQueryChange(nextQuery, event.target)}
       pendingSelectionRef={remountSelectionRef}
-      escapeLabel={isSubmenu ? gt`Back` : undefined}
-      showBackHint={isSubmenu}
+      escapeLabel={isSubmenu && !closesDirectlyOnEscape ? gt`Back` : undefined}
+      showBackHint={isSubmenu && !closesDirectlyOnEscape}
       value={query}
     >
       {newProjectPathPreview !== null ? (
