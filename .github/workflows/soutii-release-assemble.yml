@@ -1,0 +1,114 @@
+name: Soutii Release Assemble (Cloud Artifacts & Checksums)
+
+# Utility workflow to attach completed GitHub Actions build artifacts
+# (Linux, Windows, VPS CLI, static web, Android APK) directly inside
+# GitHub's network to a release tag, compute unified SHA256SUMS across
+# all uploaded assets (including locally built macOS/iOS installers),
+# and optionally publish a draft release once complete.
+# Never targets upstream pingdotgg/t3code.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.17-beta.2)"
+        required: true
+        type: string
+      desktop_run_id:
+        description: "Soutii Cross-Platform Release workflow run ID (optional)"
+        required: false
+        type: string
+      mobile_run_id:
+        description: "Soutii Mobile Release workflow run ID (optional)"
+        required: false
+        type: string
+      compute_checksums:
+        description: "Download all release assets and upload unified SHA256SUMS"
+        required: false
+        default: true
+        type: boolean
+      publish_release:
+        description: "Flip release from draft to published after generating unified SHA256SUMS"
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "Keep release marked as pre-release when publishing"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  assemble:
+    name: Attach cloud artifacts & generate SHA256SUMS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download & attach cloud desktop/server/web artifacts
+        if: ${{ inputs.desktop_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p cloud-desktop staged-desktop
+          gh run download "${{ inputs.desktop_run_id }}" \
+            -n soutii-desktop-linux-x64 \
+            -n soutii-cli-linux-x64 \
+            -n soutii-desktop-win-x64 \
+            -n soutii-web-static \
+            -D cloud-desktop
+          find cloud-desktop -type f -exec cp {} staged-desktop/ \;
+          ls -lh staged-desktop
+          gh release upload "${{ inputs.tag }}" staged-desktop/* --clobber
+
+      - name: Download & attach cloud Android APK artifact
+        if: ${{ inputs.mobile_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p cloud-mobile staged-mobile
+          gh run download "${{ inputs.mobile_run_id }}" \
+            -n soutii-android-apk \
+            -D cloud-mobile
+          find cloud-mobile -type f -exec cp {} staged-mobile/ \;
+          ls -lh staged-mobile
+          gh release upload "${{ inputs.tag }}" staged-mobile/* --clobber
+
+      - name: Compute unified SHA256SUMS across all release assets
+        if: ${{ inputs.compute_checksums }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p all-assets
+          gh release download "${{ inputs.tag }}" --dir all-assets --clobber
+          cd all-assets
+          rm -f SHA256SUMS SHA256SUMS-mobile
+          LC_ALL=C sha256sum -- * > SHA256SUMS
+          echo "=== Unified SHA256SUMS ($(wc -l < SHA256SUMS) files) ==="
+          cat SHA256SUMS
+          gh release upload "${{ inputs.tag }}" SHA256SUMS --clobber
+
+      - name: Publish draft release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          flags=(--draft=false)
+          if [[ "${{ inputs.prerelease }}" == "true" ]]; then
+            flags+=(--prerelease)
+          else
+            flags+=(--latest)
+          fi
+          gh release edit "${{ inputs.tag }}" "${flags[@]}"
+          gh release view "${{ inputs.tag }}" --json url,tagName,isDraft,isPrerelease,assets --jq '{url, tagName, isDraft, isPrerelease, assetCount: (.assets|length)}'
