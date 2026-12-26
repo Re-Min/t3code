@@ -133,7 +133,7 @@ jobs:
       matrix:
         include:
           - label: macOS arm64
-            runner: macos-15
+            runner: macos-latest
             platform: mac
             target: dmg
             arch: arm64
@@ -141,7 +141,7 @@ jobs:
             cli_archive: false
             resource_key: darwin-arm64
           - label: macOS x64
-            runner: macos-15
+            runner: macos-latest
             platform: mac
             target: dmg
             arch: x64
