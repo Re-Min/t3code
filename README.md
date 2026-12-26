@@ -1,10 +1,14 @@
 <p align="center">
   <a href="https://soutii.com">
-    <img src="./.github/readme/soutii-logo.png" width="88" height="88" alt="Soutii logo" />
+    <img src="./.github/readme/soutii-logo.png" width="128" height="128" alt="Soutii pixel-art crest" />
   </a>
 </p>
 
-<h1 align="center">Soutii</h1>
+<h1 align="center">
+  <a href="https://soutii.com">
+    <img src="./.github/readme/soutii-wordmark.png" width="255" height="100" alt="Soutii" />
+  </a>
+</h1>
 
 <p align="center">
   <strong>Control your coding agents inside a living 2.5D pixel-art manor.</strong><br />
@@ -26,8 +30,8 @@
 
 <p align="center">
   <a href="https://github.com/Re-Min/soutii/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-2B3D2F?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/desktop-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-3B5873?style=flat-square" alt="Desktop Platforms" />
-  <img src="https://img.shields.io/badge/mobile-iOS%20%C2%B7%20Android%20APK-486E8E?style=flat-square" alt="Mobile Platforms" />
+  <img src="https://img.shields.io/badge/desktop-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-7B5434?style=flat-square" alt="Desktop Platforms" />
+  <img src="https://img.shields.io/badge/mobile-iOS%20%C2%B7%20Android%20APK-3B5873?style=flat-square" alt="Mobile Platforms" />
   <img src="https://img.shields.io/badge/i18n-11%20languages-5D7A52?style=flat-square" alt="11 Languages" />
 </p>
 
