@@ -8,6 +8,8 @@ import { FARM_BUILDINGS } from "./farmSceneMeta";
 
 export type FarmTransitionKind =
   | "harvest_burst"
+  | "crate_harvest"
+  | "sprout_plant"
   | "alert_pop"
   | "guest_courier"
   | "pr_courier"
@@ -33,10 +35,16 @@ const POST_OFFICE = FARM_BUILDINGS.find((building) => building.id === "post-offi
   u: 428,
   v: 112,
 };
+const TOOL_SHED_BARN = FARM_BUILDINGS.find((building) => building.id === "tool-shed") ?? {
+  u: 516,
+  v: 158,
+};
 const WATERMILL_SPILLWAY = { u: 274, v: 62 } as const;
 
 const DURATION_MS: Record<FarmTransitionKind, number> = {
   harvest_burst: 1500,
+  crate_harvest: 1350,
+  sprout_plant: 950,
   alert_pop: 1100,
   guest_courier: 1250,
   pr_courier: 1250,
@@ -67,15 +75,39 @@ export function detectFarmTransitions(
   for (const plot of previous.plots) {
     if (plot.kind !== "empty") prevByKey.set(plot.key, plot);
   }
+  const nextKeys = new Set<string>();
+  for (const plot of next.plots) {
+    if (plot.kind !== "empty") nextKeys.add(plot.key);
+  }
 
   const plotEffects: FarmTransitionEffect[] = [];
   let transitionedPlots = 0;
+
+  // Emit crate_harvest when settled threads leave the courtyard (showSettled: false).
+  if (next.telemetry.settledCount > previous.telemetry.settledCount) {
+    for (const prev of prevByKey.values()) {
+      if (prev.kind !== "thread" || prev.stage === "settled") continue;
+      if (nextKeys.has(prev.key)) continue;
+      transitionedPlots += 1;
+      plotEffects.push({
+        id: `crate:${prev.key}:${options.nowMs}`,
+        kind: "crate_harvest",
+        tone: "gold",
+        fromU: prev.anchor.u,
+        fromV: prev.anchor.v,
+        toU: TOOL_SHED_BARN.u,
+        toV: TOOL_SHED_BARN.v,
+        startedAtMs: options.nowMs,
+        durationMs: DURATION_MS.crate_harvest,
+      });
+    }
+  }
 
   for (const plot of next.plots) {
     if (plot.kind === "empty") continue;
     const prev = prevByKey.get(plot.key);
 
-    // Newly surfaced woke plot (previously hidden while snoozed) triggers a gentle wake ripple.
+    // Newly surfaced woke plot triggers a wake ripple; newly planted thread triggers a sprout pop.
     if (!prev) {
       if (plot.stage === "woke") {
         transitionedPlots += 1;
@@ -88,6 +120,17 @@ export function detectFarmTransitions(
           startedAtMs: options.nowMs,
           durationMs: DURATION_MS.wake_ripple,
         });
+      } else if (plot.kind === "thread" && plot.stage !== "settled" && plot.stage !== "snoozed") {
+        transitionedPlots += 1;
+        plotEffects.push({
+          id: `plant:${plot.key}:${options.nowMs}`,
+          kind: "sprout_plant",
+          tone: "success",
+          toU: plot.anchor.u,
+          toV: plot.anchor.v,
+          startedAtMs: options.nowMs,
+          durationMs: DURATION_MS.sprout_plant,
+        });
       }
       continue;
     }
@@ -99,7 +142,19 @@ export function detectFarmTransitions(
 
     transitionedPlots += 1;
 
-    if (stageChanged && isPlotActiveWorkStage(prev.stage) && plot.stage === "ripe_unseen") {
+    if (stageChanged && prev.stage !== "settled" && plot.stage === "settled") {
+      plotEffects.push({
+        id: `crate:${plot.key}:${options.nowMs}`,
+        kind: "crate_harvest",
+        tone: "gold",
+        fromU: plot.anchor.u,
+        fromV: plot.anchor.v,
+        toU: TOOL_SHED_BARN.u,
+        toV: TOOL_SHED_BARN.v,
+        startedAtMs: options.nowMs,
+        durationMs: DURATION_MS.crate_harvest,
+      });
+    } else if (stageChanged && isPlotActiveWorkStage(prev.stage) && plot.stage === "ripe_unseen") {
       plotEffects.push({
         id: `harvest:${plot.key}:${options.nowMs}`,
         kind: "harvest_burst",

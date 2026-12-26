@@ -22,6 +22,7 @@ import type {
   FarmHelperActor,
   FarmPlotItem,
   FarmPlotPrHealth,
+  FarmSortMode,
 } from "./farmProjection";
 import {
   drawFarmForegroundVfx,
@@ -74,6 +75,7 @@ interface FarmCanvas25DProps {
   readonly broadcastMode: boolean;
   readonly isDarkMode?: boolean;
   readonly showLabels?: boolean;
+  readonly sortMode?: FarmSortMode;
   readonly touchSelectMode?: boolean;
   readonly topSignboardFloorY?: number;
   readonly initialCamera?: {
@@ -720,6 +722,7 @@ export function FarmCanvas25D({
   broadcastMode,
   isDarkMode = false,
   showLabels = false,
+  sortMode = "urgency",
   touchSelectMode = false,
   topSignboardFloorY = 66,
   initialCamera = null,
@@ -774,6 +777,7 @@ export function FarmCanvas25D({
     broadcastMode,
     isDarkMode,
     showLabels,
+    sortMode,
     touchSelectMode,
     topSignboardFloorY,
     initialCamera,
@@ -810,6 +814,7 @@ export function FarmCanvas25D({
       broadcastMode,
       isDarkMode,
       showLabels,
+      sortMode,
       touchSelectMode,
       topSignboardFloorY,
       initialCamera,
@@ -931,10 +936,18 @@ export function FarmCanvas25D({
       const halfVisH = camera.height / (2 * scale);
       const padX = 56;
       const padY = 48;
+      // Allow panning slightly further south when 30+ plots overflow onto the outer meadow terrace.
+      const extraSouth =
+        propsRef.current.plots.length > 30
+          ? Math.min(110, Math.ceil((propsRef.current.plots.length - 30) / 6) * 28)
+          : 0;
       const minX = Math.min(FARM_LOGICAL_WIDTH / 2, halfVisW - padX);
       const maxX = Math.max(FARM_LOGICAL_WIDTH / 2, FARM_LOGICAL_WIDTH - halfVisW + padX);
       const minY = Math.min(FARM_LOGICAL_HEIGHT / 2, halfVisH - padY);
-      const maxY = Math.max(FARM_LOGICAL_HEIGHT / 2, FARM_LOGICAL_HEIGHT - halfVisH + padY);
+      const maxY = Math.max(
+        FARM_LOGICAL_HEIGHT / 2,
+        FARM_LOGICAL_HEIGHT + extraSouth - halfVisH + padY,
+      );
       camera.targetCx = Math.min(maxX, Math.max(minX, camera.targetCx));
       camera.targetCy = Math.min(maxY, Math.max(minY, camera.targetCy));
       scheduleFrame();
@@ -1260,6 +1273,18 @@ export function FarmCanvas25D({
       cancelDrag(event.pointerId);
     };
 
+    const handlePointerLeave = () => {
+      if (pointer.dragging || pinchActive) return;
+      const hadHover = pointer.hoveredPlotKey !== null || pointer.hoveredBuilding !== null;
+      pointer.hoveredPlotKey = null;
+      if (pointer.hoveredBuilding !== null) {
+        pointer.hoveredBuilding = null;
+        propsRef.current.onHoverBuilding(null);
+      }
+      canvas.style.cursor = "grab";
+      if (hadHover) scheduleFrame();
+    };
+
     const handleLostPointerCapture = () => {
       cancelDrag();
     };
@@ -1294,6 +1319,7 @@ export function FarmCanvas25D({
     canvas.addEventListener("pointermove", handlePointerMove);
     canvas.addEventListener("pointerup", handlePointerUp);
     canvas.addEventListener("pointercancel", handlePointerCancel);
+    canvas.addEventListener("pointerleave", handlePointerLeave);
     canvas.addEventListener("lostpointercapture", handleLostPointerCapture);
     canvas.addEventListener("contextmenu", handleContextMenu);
     canvas.addEventListener("wheel", handleWheel, { passive: false });
@@ -1302,6 +1328,15 @@ export function FarmCanvas25D({
       rafId = 0;
       const timeSec = nowMs * 0.001;
       const current = propsRef.current;
+
+      // Drop stale hover key immediately when a plot leaves the courtyard (e.g. after Settle).
+      if (
+        pointer.hoveredPlotKey !== null &&
+        !current.plots.some((plot) => plot.key === pointer.hoveredPlotKey)
+      ) {
+        pointer.hoveredPlotKey = null;
+        canvas.style.cursor = pointer.dragging ? "grabbing" : "grab";
+      }
 
       const dCx = camera.targetCx - camera.cx;
       const dCy = camera.targetCy - camera.cy;
@@ -1410,6 +1445,41 @@ export function FarmCanvas25D({
           ? { watermillActivity: current.watermillActivity }
           : {}),
       });
+
+      // 2b. Subtle project-zone ground framing when sorting By Project across 2+ projects
+      if (current.sortMode === "project") {
+        const distinctProjectColors = new Set<string>();
+        for (const plot of current.plots) {
+          if (plot.kind !== "empty" && plot.projectColor) {
+            distinctProjectColors.add(`${plot.environmentId ?? ""}:${plot.projectId ?? ""}`);
+          }
+        }
+        if (distinctProjectColors.size >= 2) {
+          for (const plot of current.plots) {
+            if (plot.kind === "empty" || !plot.projectColor) continue;
+            const isDimmed =
+              current.matchedPlotKeys != null && !current.matchedPlotKeys.has(plot.key);
+            const hex = GROUP_COLOR_HEX[plot.projectColor];
+            const ux = Math.round(plot.anchor.u);
+            const uy = Math.round(plot.anchor.v + 2);
+            ctx.save();
+            ctx.globalAlpha = isDimmed ? 0.05 : isNight ? 0.16 : 0.13;
+            ctx.fillStyle = hex;
+            ctx.beginPath();
+            ctx.moveTo(ux, uy - 12);
+            ctx.lineTo(ux + 24, uy);
+            ctx.lineTo(ux, uy + 12);
+            ctx.lineTo(ux - 24, uy);
+            ctx.closePath();
+            ctx.fill();
+            ctx.globalAlpha = isDimmed ? 0.12 : isNight ? 0.36 : 0.32;
+            ctx.strokeStyle = hex;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
 
       // 3. Build 2.5D Y-sorted draw queue: plots, CC0 helpers/pets, and 9 hand-pixeled trees
       const drawables: Array<{ readonly sortY: number; readonly draw: () => void }> = [];
@@ -1531,12 +1601,13 @@ export function FarmCanvas25D({
                       : plot.stage === "ripe_unseen"
                         ? Math.round(Math.sin(timeSec * 1.6 + plot.slotIndex * 0.9) * 0.5)
                         : 0;
+                const hoverLift = isHovered && plot.kind !== "empty" ? 1 : 0;
                 ctx.save();
                 ctx.globalAlpha = plotAlpha;
                 ctx.drawImage(
                   cropImg,
                   Math.round(plot.anchor.u - cw / 2 + sway),
-                  Math.round(plot.anchor.v - ch * 0.88 - 2),
+                  Math.round(plot.anchor.v - ch * 0.88 - 2 - hoverLift),
                   cw,
                   ch,
                 );
@@ -1852,7 +1923,26 @@ export function FarmCanvas25D({
           }
           // Anchor directly from topPos.sy with 31px vertical clearance when a beacon is present (0 overlap).
           const sy = topPos.sy - (beacon !== null ? 31 : 3);
-          const priority = isHovered ? 0 : isSelected ? 1 : beacon !== null ? 2 : 3;
+          const priority = isHovered
+            ? 0
+            : isSelected
+              ? 1
+              : plot.stage === "approval" ||
+                  plot.stage === "action" ||
+                  plot.stage === "input" ||
+                  plot.stage === "request" ||
+                  plot.stage === "failed" ||
+                  plot.stage === "limited"
+                ? 2
+                : plot.stage === "working" ||
+                    plot.stage === "preparing" ||
+                    plot.stage === "waiting" ||
+                    plot.stage === "plan" ||
+                    plot.stage === "woke"
+                  ? 3
+                  : plot.stage === "ripe_unseen" || plot.isPinned
+                    ? 4
+                    : 5;
           captionCandidates.push({
             plot,
             sx: topPos.sx,
@@ -1911,16 +2001,8 @@ export function FarmCanvas25D({
         current.activeWorkCount > 0 ||
         (current.watermillActivity ?? 0) > 0 ||
         (current.transitions?.length ?? 0) > 0 ||
-        vfxEmitters.length > 0 ||
-        current.lighthouseTone === "amber" ||
-        current.lighthouseTone === "coral" ||
-        current.chimneyTone === "elevated" ||
-        current.chimneyTone === "severe";
-      const hasPointerActivity =
-        pointer.dragging ||
-        pinchActive ||
-        pointer.hoveredPlotKey !== null ||
-        pointer.hoveredBuilding !== null;
+        vfxEmitters.length > 0;
+      const hasPointerActivity = pointer.dragging || pinchActive;
       if (!current.paused && (cameraAnimating || hasActiveVfx || hasPointerActivity)) {
         scheduleFrame();
       }
@@ -1939,6 +2021,7 @@ export function FarmCanvas25D({
       canvas.removeEventListener("pointermove", handlePointerMove);
       canvas.removeEventListener("pointerup", handlePointerUp);
       canvas.removeEventListener("pointercancel", handlePointerCancel);
+      canvas.removeEventListener("pointerleave", handlePointerLeave);
       canvas.removeEventListener("lostpointercapture", handleLostPointerCapture);
       canvas.removeEventListener("contextmenu", handleContextMenu);
       canvas.removeEventListener("wheel", handleWheel);

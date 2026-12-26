@@ -276,6 +276,74 @@ export function drawFarmTransitionVfx(
         }
         break;
       }
+      case "crate_harvest": {
+        // Golden harvest pop at the settled bed followed by a crisp pixel parcel arcing to the barn.
+        const sx = Math.round(fx.fromU ?? ux);
+        const sy = Math.round(fx.fromV ?? uy);
+        if (t < 0.42) {
+          const popT = t / 0.42;
+          const popInv = 1 - popT;
+          for (let i = 0; i < 8; i += 1) {
+            const angle = (i / 8) * Math.PI * 2 + 0.35;
+            const dist = 6 + popT * 11;
+            const dx = Math.round(Math.cos(angle) * dist);
+            const dy = Math.round(Math.sin(angle) * dist * 0.5 - Math.sin(popT * Math.PI) * 9);
+            ctx.fillStyle =
+              i % 2 === 0
+                ? `rgba(255, 244, 196, ${(popInv * 0.95).toFixed(3)})`
+                : `rgba(244, 198, 84, ${(popInv * 0.9).toFixed(3)})`;
+            ctx.fillRect(sx + dx, sy - 5 + dy, 2, 2);
+          }
+        }
+        const flyT = Math.min(1, Math.max(0, (t - 0.1) / 0.72));
+        if (t >= 0.1 && t < 0.84) {
+          const ease = 1 - (1 - flyT) * (1 - flyT);
+          const cx = Math.round(sx + (ux - sx) * ease);
+          const cy = Math.round(
+            sy - 5 + (uy - 12 - (sy - 5)) * ease - Math.sin(flyT * Math.PI) * 28,
+          );
+          // Warm trailing sparkles
+          for (let trail = 2; trail >= 1; trail -= 1) {
+            const tt = Math.max(0, ease - trail * 0.07);
+            const tx = Math.round(sx + (ux - sx) * tt);
+            const ty = Math.round(sy - 5 + (uy - 12 - (sy - 5)) * tt - Math.sin(tt * Math.PI) * 28);
+            ctx.fillStyle = `rgba(246, 212, 108, ${(0.55 / trail).toFixed(3)})`;
+            ctx.fillRect(tx, ty, 2, 2);
+          }
+          // Crisp 4x4 pixel crate parcel with 1px ink border
+          ctx.fillStyle = "#241d22";
+          ctx.fillRect(cx - 2, cy - 2, 5, 5);
+          ctx.fillStyle = "#e8b454";
+          ctx.fillRect(cx - 1, cy - 1, 3, 3);
+          ctx.fillStyle = "#fff2c2";
+          ctx.fillRect(cx - 1, cy - 1, 2, 1);
+        } else if (t >= 0.84) {
+          const arrivalInv = (1 - t) / 0.16;
+          ctx.fillStyle = `rgba(255, 236, 168, ${(arrivalInv * 0.92).toFixed(3)})`;
+          ctx.fillRect(ux - 4, uy - 12, 9, 1);
+          ctx.fillRect(ux, uy - 16, 1, 9);
+        }
+        break;
+      }
+      case "sprout_plant": {
+        // Fresh tilled-soil specks + spring-green leaf gleam rising from newly planted bed.
+        for (let i = 0; i < 6; i += 1) {
+          const angle = (i / 6) * Math.PI * 2 + 0.5;
+          const dist = 4 + t * 9;
+          const dx = Math.round(Math.cos(angle) * dist);
+          const dy = Math.round(Math.sin(angle) * dist * 0.45 - Math.sin(t * Math.PI) * 5);
+          ctx.fillStyle =
+            i % 2 === 0
+              ? `rgba(138, 212, 118, ${(inv * 0.9).toFixed(3)})`
+              : `rgba(176, 136, 98, ${(inv * 0.78).toFixed(3)})`;
+          ctx.fillRect(ux + dx, uy - 3 + dy, 2, 1);
+        }
+        const lift = Math.round(t * 9);
+        ctx.fillStyle = `rgba(156, 232, 134, ${(inv * 0.9).toFixed(3)})`;
+        ctx.fillRect(ux - 2, uy - 8 - lift, 5, 1);
+        ctx.fillRect(ux, uy - 10 - lift, 1, 5);
+        break;
+      }
       case "alert_pop":
       case "wake_ripple": {
         const halfW = 14 + t * 14;

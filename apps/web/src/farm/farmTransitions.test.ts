@@ -161,4 +161,53 @@ describe("detectFarmTransitions", () => {
     );
     expect(detectFarmTransitions(prev, next, { nowMs: 3000 })).toEqual([]);
   });
+
+  it("emits crate_harvest on settle (both hidden and visible settled) and sprout_plant on newly added thread", () => {
+    const t1 = makeThread("t-1");
+    const t2 = makeThread("t-2");
+    const base = project([t1]);
+
+    const planted = project([t1, t2]);
+    const plantFx = detectFarmTransitions(base, planted, { nowMs: 2000 });
+    expect(plantFx.map((f) => f.kind)).toEqual(["sprout_plant"]);
+
+    const settledHidden = project([
+      makeThread("t-1", { settledOverride: "settled", settledAt: NOW }),
+      t2,
+    ]);
+    const harvestHiddenFx = detectFarmTransitions(planted, settledHidden, { nowMs: 3000 });
+    expect(harvestHiddenFx.map((f) => f.kind)).toEqual(["crate_harvest"]);
+    expect(harvestHiddenFx[0]?.fromU).toBeDefined();
+
+    const prevShown = projectFarmManor({
+      projects: [makeProject()],
+      threads: [t1],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      zoomedProjectKey: null,
+      showSettled: true,
+      showSnoozed: false,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+    const nextShown = projectFarmManor({
+      projects: [makeProject()],
+      threads: [makeThread("t-1", { settledOverride: "settled", settledAt: NOW })],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      zoomedProjectKey: null,
+      showSettled: true,
+      showSnoozed: false,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+    const harvestShownFx = detectFarmTransitions(prevShown, nextShown, { nowMs: 4000 });
+    expect(harvestShownFx.map((f) => f.kind)).toEqual(["crate_harvest"]);
+  });
 });

@@ -3140,6 +3140,51 @@ html[data-farm-manor="true"].dark
   max-height: calc(100dvh - 9.25rem);
 }
 
+/* Native desktop titlebar & safe-area gutters for /farm HUD (macOS traffic lights + Windows WCO + iPhone notch). */
+@layer components {
+  .farm-hud-header {
+    padding-inline-start: max(0.75rem, env(safe-area-inset-left));
+    padding-inline-end: max(0.75rem, env(safe-area-inset-right));
+  }
+
+  .wco .farm-hud-header {
+    padding-inline-end: max(0.75rem, var(--workspace-native-controls-inset));
+  }
+}
+
+.drag-region .farm-plaque {
+  -webkit-app-region: no-drag;
+}
+
+/* Ergonomic coarse-pointer touch targets (30-32px visual + 36px hit halo) on phones & tablets. */
+@media (pointer: coarse) {
+  .farm-camera-strip [data-slot="button"] {
+    min-width: 2rem;
+    min-height: 2rem;
+  }
+
+  .farm-hud-bar [data-slot="button"],
+  .farm-hud-bar [data-slot="badge"][type="button"] {
+    min-height: 1.875rem;
+    min-width: 1.75rem;
+  }
+
+  .farm-hud-bar [data-slot="button"]::after,
+  .farm-camera-strip [data-slot="button"]::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+  }
+}
+
+@media (pointer: coarse) and (min-width: 768px) {
+  .farm-hud-bar [data-slot="button"],
+  .farm-hud-bar [data-slot="badge"][type="button"] {
+    min-height: 2rem;
+    min-width: 2rem;
+  }
+}
+
 @utility farm-plaque {
   background: color-mix(in srgb, var(--background) 92%, transparent);
   -webkit-backdrop-filter: blur(8px);

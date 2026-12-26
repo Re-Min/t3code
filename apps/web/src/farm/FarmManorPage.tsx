@@ -21,9 +21,12 @@ import {
   AlertCircleIcon,
   ArchiveIcon,
   ArrowLeftIcon,
+  CheckIcon,
   CheckSquareIcon,
+  CircleHelpIcon,
   ClockIcon,
   FolderPlusIcon,
+  LoaderCircleIcon,
   MapIcon,
   Maximize2Icon,
   MinusIcon,
@@ -65,6 +68,7 @@ import {
   useThreadUndoNotice,
 } from "~/hooks/showThreadUndoNotice";
 import { useBroadcastModeEnabled } from "~/hooks/useBroadcastMode";
+import { isElectron } from "~/env";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -91,6 +95,7 @@ import { useUiStateStore } from "~/uiStateStore";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { FarmBatchActionBar } from "./FarmBatchActionBar";
 import { FarmBuildingPopover } from "./FarmBuildingPopover";
+import { FarmFieldGuidePopover } from "./FarmFieldGuidePopover";
 import { useFarmBuildingTelemetry } from "./farmBuildingTelemetry";
 import { FarmCanvas25D, type FarmCameraHandle, type FarmCameraSnapshot } from "./FarmCanvas25D";
 import {
@@ -129,6 +134,21 @@ const UNDO_SUMMARY = {
 const MOBILE_PORTRAIT_QUERY = "(max-width: 639px) and (orientation: portrait)";
 const SHORT_LANDSCAPE_QUERY = "(max-width: 959px) and (max-height: 500px)";
 const COARSE_POINTER_QUERY = "(pointer: coarse)";
+const FARM_GUIDE_DISMISSED_KEY = "t3code:farm-guide-dismissed";
+
+function readGuideDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(FARM_GUIDE_DISMISSED_KEY) === "1";
+  } catch {
+    return true;
+  }
+}
+
+function writeGuideDismissed(): void {
+  try {
+    window.localStorage.setItem(FARM_GUIDE_DISMISSED_KEY, "1");
+  } catch {}
+}
 
 function subscribeMediaQuery(query: string): (callback: () => void) => () => void {
   return (callback: () => void) => {
@@ -359,6 +379,8 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     useFarmRunningTerminalCountsByThreadKey(connectedEnvironmentIds);
 
   const [activeBuildingId, setActiveBuildingId] = useState<FarmBuildingId | null>(null);
+  const [fieldGuideOpen, setFieldGuideOpen] = useState(false);
+  const [guideDismissed, setGuideDismissed] = useState(readGuideDismissed);
   const [selectedPreparingStages, setSelectedPreparingStages] = useState<number | null>(null);
   const [hoveredBuildingId, setHoveredBuildingId] = useState<FarmBuildingId | null>(null);
   const [cameraSnapshot, setCameraSnapshot] = useState<FarmCameraSnapshot | null>(null);
@@ -553,10 +575,44 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
   const desktopSidebarVisible = !sidebar.isMobile && sidebar.open;
   const showTopUndoBar =
     !background && !isMobilePortrait && !desktopSidebarVisible && undoNotice !== null;
+  const showWelcomeTip =
+    !background &&
+    !isMobilePortrait &&
+    !isShortLandscape &&
+    !guideDismissed &&
+    !fieldGuideOpen &&
+    selectedPlot === null &&
+    activeBuildingId === null &&
+    selectedBatchThreads.length === 0 &&
+    !filterBarOpen &&
+    !showTopUndoBar;
   const extraHudRows =
-    (selectedBatchThreads.length > 0 ? 1 : 0) + (filterBarOpen ? 1 : 0) + (showTopUndoBar ? 1 : 0);
+    (selectedBatchThreads.length > 0 ? 1 : 0) +
+    (filterBarOpen ? 1 : 0) +
+    (showTopUndoBar ? 1 : 0) +
+    (showWelcomeTip ? 1 : 0);
   const drawerRowClass =
     extraHudRows >= 2 ? "farm-drawer-row3" : extraHudRows === 1 ? "farm-drawer-row2" : "";
+
+  const dismissWelcomeTip = () => {
+    setGuideDismissed(true);
+    writeGuideDismissed();
+  };
+
+  const toggleFieldGuide = () => {
+    setRenameRequest(null);
+    dismissWelcomeTip();
+    setFieldGuideOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        clearThreadSelection();
+        setSelectedPlotKey(null);
+        setActiveBuildingId(null);
+      }
+      return next;
+    });
+  };
+  const toggleFieldGuideStable = useStableCallback(toggleFieldGuide);
 
   const buildingLabels: Record<FarmBuildingId, string> = {
     watermill: gt`Workflows`,
@@ -578,6 +634,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     const plot = projection.plots.find((item) => item.key === targetKey);
     if (!plot) return;
     setRenameRequest(null);
+    setFieldGuideOpen(false);
     setActiveBuildingId(null);
     setSelectedPlotKey(plot.key);
     cameraHandleRef.current?.panToLogical(plot.anchor.u, plot.anchor.v, 1.85);
@@ -592,6 +649,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     const plot = occupiedPlots.find((item) => item.key === plotKey);
     if (!plot) return;
     setRenameRequest(null);
+    setFieldGuideOpen(false);
     setActiveBuildingId(null);
     setSelectedPlotKey(plot.key);
     cameraHandleRef.current?.panToLogical(plot.anchor.u, plot.anchor.v, 1.85);
@@ -620,6 +678,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
 
   const handlePlantNew = () => {
     setRenameRequest(null);
+    setFieldGuideOpen(false);
     setSelectedPlotKey(null);
     setActiveBuildingId(null);
     if (projection.zoomedProject) {
@@ -675,6 +734,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     const nextPlot = steppablePlots[nextIdx];
     if (!nextPlot) return;
     setRenameRequest(null);
+    setFieldGuideOpen(false);
     setActiveBuildingId(null);
     setSelectedPlotKey(nextPlot.key);
     cameraHandleRef.current?.panToLogical(nextPlot.anchor.u, nextPlot.anchor.v);
@@ -725,6 +785,8 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
       if (event.key === "Escape") {
         if (selectedThreadKeys.size > 0 || useThreadSelectionStore.getState().hasSelection()) {
           clearThreadSelection();
+        } else if (fieldGuideOpen) {
+          setFieldGuideOpen(false);
         } else if (activeBuildingId !== null) {
           setActiveBuildingId(null);
         } else if (selectedPlotKey !== null) {
@@ -741,6 +803,9 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         cameraHandleRef.current?.fitAll();
       } else if (event.key === "n" || event.key === "N") {
         handleJumpToNextAttentionStable();
+      } else if (event.key === "?") {
+        event.preventDefault();
+        toggleFieldGuideStable();
       } else if (event.key === "/") {
         event.preventDefault();
         setFilterBarOpen(true);
@@ -753,10 +818,10 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         stepSelectedPlotStable(-1);
       } else if (event.key === "ArrowDown") {
         event.preventDefault();
-        stepSelectedPlotStable(4);
+        stepSelectedPlotStable(6);
       } else if (event.key === "ArrowUp") {
         event.preventDefault();
-        stepSelectedPlotStable(-4);
+        stepSelectedPlotStable(-6);
       } else if (event.key === "Enter" && selectedPlot !== null) {
         event.preventDefault();
         handleActivatePlotStable(selectedPlot);
@@ -769,6 +834,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     background,
     clearFilters,
     clearThreadSelection,
+    fieldGuideOpen,
     filterBarOpen,
     handleActivatePlotStable,
     handleJumpToNextAttentionStable,
@@ -780,6 +846,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     setSelectedPlotKey,
     setZoomedProjectKey,
     stepSelectedPlotStable,
+    toggleFieldGuideStable,
     zoomedProjectKey,
   ]);
 
@@ -792,6 +859,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     },
   ) => {
     setRenameRequest(null);
+    setFieldGuideOpen(false);
     const isToggle = Boolean(modifiers?.metaKey || modifiers?.ctrlKey);
     const isRange = Boolean(modifiers?.shiftKey);
     if (!plot || plot.kind === "empty") {
@@ -930,6 +998,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
 
   const handleSelectBuilding = (buildingId: FarmBuildingId) => {
     setRenameRequest(null);
+    setFieldGuideOpen(false);
     clearThreadSelection();
     setSelectedPlotKey(null);
     setActiveBuildingId((current) => (current === buildingId ? null : buildingId));
@@ -971,6 +1040,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         broadcastMode={broadcastMode}
         isDarkMode={isDarkMode}
         showLabels={showLabels}
+        sortMode={sortMode}
         touchSelectMode={touchSelectMode}
         topSignboardFloorY={66 + extraHudRows * 42}
         initialCamera={savedCamera}
@@ -1020,12 +1090,18 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
 
       {/* Top sculpted stone-and-parchment Manor HUD plaques + Row-2 filter/batch/undo strips */}
       <header
+        data-farm-hud-header=""
         className={cn(
-          "pointer-events-none select-none absolute inset-x-3 top-3 z-30 flex flex-col gap-2",
+          "farm-hud-header pointer-events-none select-none absolute inset-x-0 top-3 z-30 flex flex-col gap-2",
           COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
         )}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className={cn(
+            "farm-hud-bar flex flex-wrap items-center justify-between gap-2",
+            isElectron && "pointer-events-auto drag-region",
+          )}
+        >
           <div className="pointer-events-auto farm-plaque flex flex-wrap items-center gap-1 rounded-md px-1.5 py-1">
             {projection.zoomedProject ? (
               <Button
@@ -1041,9 +1117,9 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
                 <span>{projection.zoomedProject.title}</span>
               </Button>
             ) : (
-              <div className="flex items-center gap-1.5 px-2 text-xs font-semibold tracking-tight text-foreground">
+              <div className="flex items-center gap-1.5 px-1.5 text-xs font-semibold tracking-tight text-foreground lg:px-2">
                 <SproutIcon className="size-3.5 text-success" />
-                <span>
+                <span className="hidden lg:inline">
                   <T>Manor</T>
                 </span>
               </div>
@@ -1114,10 +1190,19 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
             {urgentCount > 0 ? (
               <SharedTooltipTrigger
                 render={
-                  <Button size="xs" variant="warning-outline" onClick={handleJumpToNextAttention}>
+                  <Button
+                    size="xs"
+                    variant="warning-outline"
+                    aria-label={gt`${{ count: urgentCount }} needs you`}
+                    onClick={handleJumpToNextAttention}
+                  >
                     <AlertCircleIcon />
                     <span>
-                      {urgentCount} <T>needs you</T>
+                      {urgentCount}
+                      <span className="hidden lg:inline">
+                        {" "}
+                        <T>needs you</T>
+                      </span>
                     </span>
                   </Button>
                 }
@@ -1132,9 +1217,22 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
                   <Badge
                     size="control"
                     variant="info"
-                    render={<button type="button" onClick={handleJumpToNextWorking} />}
+                    render={
+                      <button
+                        type="button"
+                        aria-label={gt`${{ count: activeWorkCount }} working`}
+                        onClick={handleJumpToNextWorking}
+                      />
+                    }
                   >
-                    {activeWorkCount} <T>working</T>
+                    <LoaderCircleIcon className="size-3 lg:hidden" />
+                    <span>
+                      {activeWorkCount}
+                      <span className="hidden lg:inline">
+                        {" "}
+                        <T>working</T>
+                      </span>
+                    </span>
                   </Badge>
                 }
                 label={gt`Jump to next active plot`}
@@ -1148,9 +1246,22 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
                   <Badge
                     size="control"
                     variant="success"
-                    render={<button type="button" onClick={handleJumpToNextReady} />}
+                    render={
+                      <button
+                        type="button"
+                        aria-label={gt`${{ count: projection.telemetry.ripeUnseenCount }} ready`}
+                        onClick={handleJumpToNextReady}
+                      />
+                    }
                   >
-                    {projection.telemetry.ripeUnseenCount} <T>ready</T>
+                    <CheckIcon className="size-3 lg:hidden" />
+                    <span>
+                      {projection.telemetry.ripeUnseenCount}
+                      <span className="hidden lg:inline">
+                        {" "}
+                        <T>ready</T>
+                      </span>
+                    </span>
                   </Badge>
                 }
                 label={gt`Jump to next ready plot`}
@@ -1163,6 +1274,11 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
                 <Button
                   size="xs"
                   variant={showSnoozed ? "secondary" : "ghost"}
+                  className={cn(
+                    projection.telemetry.snoozedCount === 0 &&
+                      !showSnoozed &&
+                      "hidden lg:inline-flex",
+                  )}
                   aria-label={showSnoozed ? gt`Hide snoozed threads` : gt`Show snoozed threads`}
                   aria-pressed={showSnoozed}
                   onClick={() => setShowSnoozed((prev) => !prev)}
@@ -1180,6 +1296,11 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
                 <Button
                   size="xs"
                   variant={showSettled ? "secondary" : "ghost"}
+                  className={cn(
+                    projection.telemetry.settledCount === 0 &&
+                      !showSettled &&
+                      "hidden lg:inline-flex",
+                  )}
                   aria-label={showSettled ? gt`Hide settled threads` : gt`Show settled threads`}
                   aria-pressed={showSettled}
                   onClick={() => setShowSettled((prev) => !prev)}
@@ -1249,6 +1370,22 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
               render={
                 <Button
                   size="icon-xs"
+                  variant={fieldGuideOpen ? "secondary" : "ghost"}
+                  aria-label={gt`Manor field guide`}
+                  aria-pressed={fieldGuideOpen}
+                  onClick={toggleFieldGuide}
+                >
+                  <CircleHelpIcon />
+                </Button>
+              }
+              label={gt`Field guide & legend (?)`}
+              side="bottom"
+            />
+
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-xs"
                   variant="ghost"
                   aria-label={gt`Add project`}
                   onClick={() => openCommandPalette({ open: "add-project" })}
@@ -1262,8 +1399,11 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
 
             <Button size="xs" variant="default" onClick={handlePlantNew}>
               <PlusIcon />
-              <span>
+              <span className="hidden md:inline">
                 <T>New thread</T>
+              </span>
+              <span className="md:hidden">
+                <T>New</T>
               </span>
             </Button>
           </div>
@@ -1407,6 +1547,35 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
             <FarmUndoBar isCoarsePointer={isCoarsePointer} />
           </div>
         ) : null}
+
+        {/* Whisper-light dismissible first-visit welcome tip (never blocks canvas interaction) */}
+        {showWelcomeTip ? (
+          <div className="flex justify-center">
+            <div
+              data-farm-welcome-tip=""
+              className="pointer-events-auto farm-plaque flex items-center gap-2 rounded-md px-2.5 py-1 text-xs text-foreground"
+            >
+              <SproutIcon className="size-3.5 shrink-0 text-success" />
+              <span>
+                <T>Each bed is a live T3 thread or project.</T>
+              </span>
+              <Button size="xs" variant="secondary" onClick={toggleFieldGuide}>
+                <CircleHelpIcon />
+                <span>
+                  <T>Field guide</T>
+                </span>
+              </Button>
+              <Button
+                size="icon-tiny"
+                variant="ghost"
+                aria-label={gt`Dismiss welcome tip`}
+                onClick={dismissWelcomeTip}
+              >
+                <XIcon />
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </header>
 
       {/* Bottom-left stone-framed minimap and compact camera strip (buildings live in-world) */}
@@ -1425,7 +1594,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
           </div>
         ) : null}
 
-        <div className="pointer-events-auto farm-plaque flex items-center gap-0.5 rounded-md p-1">
+        <div className="farm-camera-strip pointer-events-auto farm-plaque flex items-center gap-0.5 rounded-md p-1">
           <SharedTooltipTrigger
             render={
               <Button
@@ -1500,8 +1669,22 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         </div>
       </div>
 
-      {/* Bottom-right Plan A Manor Building Popover or Botanical Field Ledger Plot Inspector */}
-      {!background && !isMobilePortrait && activeBuildingId !== null ? (
+      {/* Bottom-right Field Guide, Manor Building Popover, or Plot Inspector */}
+      {!background && !isMobilePortrait && fieldGuideOpen ? (
+        <aside
+          data-farm-field-guide=""
+          className={cn(
+            "farm-ledger farm-drawer absolute right-3 bottom-3 z-20 flex max-w-sm flex-col gap-2.5 rounded-lg p-3.5",
+            isShortLandscape ? "w-72" : "w-76 md:w-88",
+            drawerRowClass,
+          )}
+        >
+          <FarmFieldGuidePopover
+            onClose={() => setFieldGuideOpen(false)}
+            onSelectBuilding={handleSelectBuilding}
+          />
+        </aside>
+      ) : !background && !isMobilePortrait && activeBuildingId !== null ? (
         <aside
           data-farm-building-popover={activeBuildingId}
           className={cn(
