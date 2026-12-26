@@ -1,6 +1,7 @@
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 
 import { getPairingTokenFromUrl } from "@t3tools/shared/remote";
+import { isCapacitorNative } from "./lib/soutiiNativeMobile";
 
 export interface HostedPairingRequest {
   readonly host: string;
@@ -44,8 +45,21 @@ export function isHostedStaticApp(url?: URL): boolean {
     return false;
   }
 
+  const targetUrl = url ?? new URL(window.location.href);
+  if (
+    isCapacitorNative() &&
+    (url === undefined ||
+      targetUrl.protocol === "capacitor:" ||
+      (typeof window !== "undefined" &&
+        window.location !== undefined &&
+        window.location.origin !== "null" &&
+        targetUrl.origin === window.location.origin))
+  ) {
+    return true;
+  }
+
   const hostedOrigin = originFromUrl(configuredHostedAppUrl());
-  return hostedOrigin !== null && (url ?? new URL(window.location.href)).origin === hostedOrigin;
+  return hostedOrigin !== null && targetUrl.origin === hostedOrigin;
 }
 
 export function readHostedPairingRequest(url: URL = new URL(window.location.href)) {

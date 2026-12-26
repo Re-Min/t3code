@@ -24,6 +24,7 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { resolveThreadOpenRoute } from "../lib/sideChatPane";
+import { isCapacitorNative, notifyNativeAgentEvent } from "../lib/soutiiNativeMobile";
 import { isWindowsPlatform } from "../lib/utils";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { environmentSummaries } from "../state/presentation";
@@ -332,13 +333,21 @@ export function startThreadNotifications(
     }
     if (
       !hasDesktopNotifications(mode) ||
-      (document.visibilityState === "visible" && document.hasFocus()) ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
-    )
+      (document.visibilityState === "visible" && document.hasFocus())
+    ) {
       return;
-    const windows = isWindowsPlatform(navigator.platform);
+    }
     const tag = threadNotificationTag(environmentId, thread.id);
+    if (isCapacitorNative()) {
+      void notifyNativeAgentEvent({
+        id: `${tag}-${(notificationSequence += 1)}`,
+        title,
+        body: thread.title,
+      });
+      return;
+    }
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    const windows = isWindowsPlatform(navigator.platform);
     try {
       const notification = new Notification(title, {
         body: thread.title,

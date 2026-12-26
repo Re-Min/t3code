@@ -1,0 +1,346 @@
+name: Soutii Mobile Release (Android APK & iOS)
+
+# Builds the Soutii native mobile shells (Android .apk + iOS verification / unsigned .ipa)
+# embedding the complete 2.5D Pixel-Art Manor web workspace via Capacitor 9.
+# Never targets upstream pingdotgg/t3code.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release semver (e.g. 0.1.17). Defaults to mobile-shell/package.json version."
+        required: false
+        type: string
+      publish_release:
+        description: "Attach built mobile artifacts to the GitHub Release"
+        required: false
+        default: true
+        type: boolean
+      draft:
+        description: "Create GitHub Release as a draft (when creating a new release)"
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "Mark GitHub Release as a pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: soutii-mobile-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  T3CODE_WEB_SOURCEMAP: "0"
+
+jobs:
+  build_web:
+    name: Build Soutii Manor web bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/web... --filter=@t3tools/scripts...
+
+      - name: Resolve release version & build number
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${{ inputs.version }}" ]]; then
+            version="${{ inputs.version }}"
+          elif [[ "${{ github.ref_type }}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(node -p 'require("./mobile-shell/package.json").version')"
+          fi
+          # Monotonic build number: (major*10000 + minor*100 + patch)*100 + (prerelease: 0..98 | stable: 99)
+          build_number="$(node -e '
+            const v = String(process.argv[1]);
+            const m = v.match(/^(\d+)\.(\d+)\.(\d+)(?:-[a-z]+\.(\d+))?/i);
+            const base = m ? Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]) : 1;
+            const suffix = m && m[4] !== undefined ? Math.min(98, Number(m[4])) : 99;
+            console.log(Math.max(1, base * 100 + suffix));
+          ' "$version")"
+          is_prerelease="false"
+          if [[ "${{ inputs.prerelease }}" == "true" || "$version" == *-* ]]; then
+            is_prerelease="true"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
+
+      - name: Verify i18n catalog
+        run: (cd apps/web && ./node_modules/.bin/gt generate --check)
+
+      - name: Build web bundle
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: vp run --filter @t3tools/web build
+
+      - name: Apply Soutii brand web assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          brand="production"
+          if [[ "${{ steps.meta.outputs.version }}" == *-nightly.* ]]; then
+            brand="nightly"
+          fi
+          node scripts/apply-web-brand-assets.ts "$brand" apps/web/dist
+
+      - name: Upload web dist for mobile jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: soutii-mobile-web-dist
+          path: apps/web/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 1
+
+  android_apk:
+    name: Build Android APK
+    needs: [build_web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 (required by Capacitor CLI 9)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: mobile-shell/package-lock.json
+
+      - name: Setup JDK 21 (required by AGP 9 / Gradle 9)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+          cache-dependency-path: |
+            mobile-shell/android/**/*.gradle*
+            mobile-shell/android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Download built web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: soutii-mobile-web-dist
+          path: apps/web/dist
+
+      - name: Accept Android SDK licenses & ensure compileSdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            COMPILE_SDK="$(grep -E 'compileSdkVersion\s*=' mobile-shell/android/variables.gradle | tr -dc '0-9')"
+            if [[ -n "$COMPILE_SDK" && ! -d "$SDK_ROOT/platforms/android-$COMPILE_SDK" && ! -d "$SDK_ROOT/platforms/android-${COMPILE_SDK}.0" ]]; then
+              "$SDKMANAGER" "platforms;android-${COMPILE_SDK}.0" || "$SDKMANAGER" "platforms;android-$COMPILE_SDK"
+            fi
+          fi
+
+      - name: Install Capacitor shell dependencies & sync Android assets
+        working-directory: mobile-shell
+        run: |
+          npm ci
+          npm run sync:android
+
+      - name: Stamp Android versionName and versionCode
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const p = "mobile-shell/android/app/build.gradle";
+            let src = fs.readFileSync(p, "utf8");
+            src = src.replace(/versionCode\s+\d+/, `versionCode ${process.argv[1]}`);
+            src = src.replace(/versionName\s+"[^"]+"/, `versionName "${process.argv[2]}"`);
+            fs.writeFileSync(p, src, "utf8");
+          ' "${{ needs.build_web.outputs.build_number }}" "${{ needs.build_web.outputs.version }}"
+
+      - name: Assemble Android APK
+        shell: bash
+        env:
+          SOUTII_ANDROID_KEYSTORE_BASE64: ${{ secrets.SOUTII_ANDROID_KEYSTORE_BASE64 }}
+          SOUTII_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.SOUTII_ANDROID_KEYSTORE_PASSWORD }}
+          SOUTII_ANDROID_KEY_ALIAS: ${{ secrets.SOUTII_ANDROID_KEY_ALIAS }}
+          SOUTII_ANDROID_KEY_PASSWORD: ${{ secrets.SOUTII_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${SOUTII_ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/soutii-release.jks"
+            (umask 077 && printf '%s' "$SOUTII_ANDROID_KEYSTORE_BASE64" | tr -d '\r\n[:space:]' | base64 --decode > "$KEYSTORE_FILE")
+            export SOUTII_ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+            trap 'rm -f "$KEYSTORE_FILE"' EXIT
+          fi
+          cd mobile-shell/android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify & stage Soutii Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_SRC="mobile-shell/android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK_SRC"
+          # Read full entry list once to avoid SIGPIPE (141) under pipefail.
+          APK_ENTRIES="$(unzip -Z1 "$APK_SRC")"
+          grep -qx "assets/public/index.html" <<< "$APK_ENTRIES"
+          grep -q "^assets/public/farm-assets/" <<< "$APK_ENTRIES"
+          mkdir -p release-mobile
+          APK_OUT="release-mobile/Soutii-${{ needs.build_web.outputs.version }}-android.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          ls -lh "$APK_OUT"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: soutii-android-apk
+          path: release-mobile/*.apk
+          if-no-files-found: error
+          compression-level: 0
+
+  ios_build:
+    name: Build iOS App & unsigned IPA
+    needs: [build_web]
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 (required by Capacitor CLI 9)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: mobile-shell/package-lock.json
+
+      - name: Download built web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: soutii-mobile-web-dist
+          path: apps/web/dist
+
+      - name: Install Capacitor shell dependencies & sync iOS assets
+        working-directory: mobile-shell
+        run: |
+          npm ci
+          npm run sync:ios
+
+      - name: Build iOS device target via Xcode + SwiftPM
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project mobile-shell/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/soutii-ios-dd" \
+            MARKETING_VERSION="${{ needs.build_web.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ needs.build_web.outputs.build_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Verify bundle metadata & package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="$RUNNER_TEMP/soutii-ios-dd/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_BUNDLE"
+          test -f "$APP_BUNDLE/public/index.html"
+          test -d "$APP_BUNDLE/public/farm-assets"
+          BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_BUNDLE/Info.plist")"
+          test "$BUNDLE_ID" = "com.soutii.manor"
+          mkdir -p "$RUNNER_TEMP/ipa-stage/Payload" release-mobile
+          cp -R "$APP_BUNDLE" "$RUNNER_TEMP/ipa-stage/Payload/Soutii.app"
+          (cd "$RUNNER_TEMP/ipa-stage" && zip -qr "$GITHUB_WORKSPACE/release-mobile/Soutii-${{ needs.build_web.outputs.version }}-ios-unsigned.ipa" Payload)
+          ls -lh release-mobile/
+
+      - name: Upload unsigned iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: soutii-ios-unsigned
+          path: release-mobile/*.ipa
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish Mobile Artifacts to GitHub Release
+    needs: [build_web, android_apk, ios_build]
+    if: ${{ github.event_name == 'push' || inputs.publish_release != false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: soutii-android-apk
+          path: dist-mobile
+
+      - name: Download unsigned iOS IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: soutii-ios-unsigned
+          path: dist-mobile
+
+      - name: Generate SHA256SUMS-mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist-mobile
+          rm -f SHA256SUMS-mobile
+          sha256sum -- * > SHA256SUMS-mobile
+          ls -lh
+
+      - name: Upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${{ needs.build_web.outputs.tag }}"
+          title="Soutii v${{ needs.build_web.outputs.version }}"
+          # On tag pushes, avoid promoting --latest before soutii-release.yml finishes desktop manifests;
+          # if create races with desktop release creation, fall back cleanly to upload --clobber.
+          flags=(--latest=false)
+          if [[ "${{ inputs.draft }}" == "true" ]]; then
+            flags+=(--draft)
+          fi
+          if [[ "${{ needs.build_web.outputs.is_prerelease }}" == "true" ]]; then
+            flags+=(--prerelease)
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist-mobile/* --clobber
+          else
+            gh release create "$tag" dist-mobile/* \
+              --title "$title" \
+              --notes "Soutii release assets (Android APK + unsigned iOS IPA). Desktop installers and update manifests attach from Soutii Cross-Platform Release." \
+              "${flags[@]}" \
+              || gh release upload "$tag" dist-mobile/* --clobber
+          fi

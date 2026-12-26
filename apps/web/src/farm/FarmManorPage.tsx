@@ -15,7 +15,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { T, msg, part, plural, useGT, useMessages } from "gt-react";
 import {
   AlertCircleIcon,
@@ -78,6 +78,12 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { setTheme } from "~/hooks/useTheme";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { discardComposerDraft } from "~/lib/discardComposerDraft";
+import {
+  isCapacitorNative,
+  registerNativeBackHandler,
+  requestNativeNotificationPermissionOnce,
+  triggerNativeHaptic,
+} from "~/lib/soutiiNativeMobile";
 import { cn } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
 import { buildPhysicalToLogicalProjectKeyMap } from "~/sidebarProjectGrouping";
@@ -132,7 +138,7 @@ const UNDO_SUMMARY = {
 };
 
 const MOBILE_PORTRAIT_QUERY = "(max-width: 639px) and (orientation: portrait)";
-const SHORT_LANDSCAPE_QUERY = "(max-width: 959px) and (max-height: 500px)";
+const SHORT_LANDSCAPE_QUERY = "(max-width: 1023px) and (max-height: 500px)";
 const COARSE_POINTER_QUERY = "(pointer: coarse)";
 const FARM_GUIDE_DISMISSED_KEY = "t3code:farm-guide-dismissed";
 
@@ -268,7 +274,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     })),
   );
   const localLastVisitedAtByThreadId = useUiStateStore((s) => s.threadLastVisitedAtById);
-  const { environments } = useEnvironments();
+  const { environments, isReady: environmentsReady } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const { canPinProjectGroup, toggleProjectGroupPin } = useProjectPin();
@@ -479,7 +485,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
   useEffect(() => {
     const previous = prevProjectionRef.current;
     prevProjectionRef.current = { scopeKey: transitionScopeKey, projection };
-    if (!previous || previous.scopeKey !== transitionScopeKey) {
+    if (background || !previous || previous.scopeKey !== transitionScopeKey) {
       return;
     }
     const effectNowMs = Date.now();
@@ -492,7 +498,22 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
       ...current.filter((item) => item.startedAtMs + item.durationMs > effectNowMs),
       ...emitted,
     ]);
-  }, [projection, transitionScopeKey]);
+    if (isCapacitorNative()) {
+      if (emitted.some((item) => item.kind === "wilt_puff")) {
+        triggerNativeHaptic("error");
+      } else if (
+        emitted.some((item) => item.kind === "alert_pop" || item.kind === "guest_courier")
+      ) {
+        triggerNativeHaptic("warning");
+      } else if (
+        emitted.some((item) => item.kind === "crate_harvest" || item.kind === "harvest_burst")
+      ) {
+        triggerNativeHaptic("success");
+      } else if (emitted.some((item) => item.kind === "sprout_plant")) {
+        triggerNativeHaptic("medium");
+      }
+    }
+  }, [background, projection, transitionScopeKey]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes expired transition VFX bursts once their animations complete
   useEffect(() => {
@@ -575,6 +596,12 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
   const desktopSidebarVisible = !sidebar.isMobile && sidebar.open;
   const showTopUndoBar =
     !background && !isMobilePortrait && !desktopSidebarVisible && undoNotice !== null;
+  const showMobilePairBanner =
+    !background &&
+    !isMobilePortrait &&
+    isCapacitorNative() &&
+    environmentsReady &&
+    environments.length === 0;
   const showWelcomeTip =
     !background &&
     !isMobilePortrait &&
@@ -585,11 +612,13 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     activeBuildingId === null &&
     selectedBatchThreads.length === 0 &&
     !filterBarOpen &&
-    !showTopUndoBar;
+    !showTopUndoBar &&
+    !showMobilePairBanner;
   const extraHudRows =
     (selectedBatchThreads.length > 0 ? 1 : 0) +
     (filterBarOpen ? 1 : 0) +
     (showTopUndoBar ? 1 : 0) +
+    (showMobilePairBanner ? 1 : 0) +
     (showWelcomeTip ? 1 : 0);
   const drawerRowClass =
     extraHudRows >= 2 ? "farm-drawer-row3" : extraHudRows === 1 ? "farm-drawer-row2" : "";
@@ -696,6 +725,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
 
   const handleActivatePlot = (plot: FarmPlotItem) => {
     setRenameRequest(null);
+    triggerNativeHaptic("light");
     if (plot.kind === "empty") {
       handlePlantNew();
       return;
@@ -763,6 +793,68 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
       void orientation.lock("landscape").catch(() => {});
     }
   }, [background, isMobilePortrait]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests native mobile notification permission once after a computer is connected
+  useEffect(() => {
+    if (background || !isCapacitorNative() || environments.length === 0) return;
+    void requestNativeNotificationPermissionOnce();
+  }, [background, environments.length]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Android hardware back button to dismiss Manor drawers/overlays before navigating back
+  useEffect(() => {
+    if (background || !isCapacitorNative()) return;
+    return registerNativeBackHandler(() => {
+      if (isCommandPaletteOpen() || hasVisibleOverlay()) {
+        return false;
+      }
+      if (sidebar.openMobile) {
+        sidebar.setOpenMobile(false);
+        return true;
+      }
+      if (selectedThreadKeys.size > 0 || useThreadSelectionStore.getState().hasSelection()) {
+        clearThreadSelection();
+        return true;
+      }
+      if (fieldGuideOpen) {
+        setFieldGuideOpen(false);
+        return true;
+      }
+      if (activeBuildingId !== null) {
+        setActiveBuildingId(null);
+        return true;
+      }
+      if (selectedPlotKey !== null) {
+        setRenameRequest(null);
+        setSelectedPlotKey(null);
+        return true;
+      }
+      if (filterBarOpen) {
+        clearFilters();
+        setFilterBarOpen(false);
+        return true;
+      }
+      if (zoomedProjectKey !== null) {
+        setZoomedProjectKey(null);
+        cameraHandleRef.current?.fitAll();
+        return true;
+      }
+      return false;
+    });
+  }, [
+    activeBuildingId,
+    background,
+    clearFilters,
+    clearThreadSelection,
+    fieldGuideOpen,
+    filterBarOpen,
+    selectedPlotKey,
+    selectedThreadKeys.size,
+    setFilterBarOpen,
+    setSelectedPlotKey,
+    setZoomedProjectKey,
+    sidebar,
+    zoomedProjectKey,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Escape, F, N, /, Arrow keys, and Enter while manor page is foreground
   useEffect(() => {
@@ -871,6 +963,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
       return;
     }
     setActiveBuildingId(null);
+    triggerNativeHaptic("selection");
     const anchorKey = selectedPlot?.kind === "thread" ? selectedPlot.key : null;
     if (plot.kind === "thread" && isToggle) {
       toggleThreadSelection(plot.key, anchorKey);
@@ -1001,6 +1094,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     setFieldGuideOpen(false);
     clearThreadSelection();
     setSelectedPlotKey(null);
+    triggerNativeHaptic("selection");
     setActiveBuildingId((current) => (current === buildingId ? null : buildingId));
   };
 
@@ -1109,7 +1203,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
       <header
         data-farm-hud-header=""
         className={cn(
-          "farm-hud-header pointer-events-none select-none absolute inset-x-0 top-3 z-30 flex flex-col gap-2",
+          "farm-hud-header pointer-events-none select-none absolute inset-x-0 z-30 flex flex-col gap-2",
           COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
         )}
       >
@@ -1565,6 +1659,24 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
           </div>
         ) : null}
 
+        {/* Compact Manor pairing prompt on native mobile shells before any computer is connected */}
+        {showMobilePairBanner ? (
+          <div className="flex justify-center">
+            <div
+              data-farm-mobile-pair-banner=""
+              className="pointer-events-auto farm-plaque flex items-center gap-2 rounded-md px-2.5 py-1 text-xs text-foreground"
+            >
+              <SproutIcon className="size-3.5 shrink-0 text-success" />
+              <span>
+                <T>No computer connected</T>
+              </span>
+              <Button size="xs" variant="secondary" render={<Link to="/settings/connections" />}>
+                <T>Add pairing link</T>
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         {/* Whisper-light dismissible first-visit welcome tip (never blocks canvas interaction) */}
         {showWelcomeTip ? (
           <div className="flex justify-center">
@@ -1596,7 +1708,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
       </header>
 
       {/* Bottom-left stone-framed minimap and compact camera strip (buildings live in-world) */}
-      <div className="pointer-events-none select-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
+      <div className="farm-bottom-left-dock pointer-events-none select-none absolute z-20 flex flex-col items-start gap-2">
         {showMinimap ? (
           <div className="pointer-events-auto">
             <FarmMinimap
@@ -1691,7 +1803,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         <aside
           data-farm-field-guide=""
           className={cn(
-            "farm-ledger farm-drawer absolute right-3 bottom-3 z-20 flex max-w-sm flex-col gap-2.5 rounded-lg p-3.5",
+            "farm-ledger farm-drawer farm-bottom-right-dock absolute z-20 flex max-w-sm flex-col gap-2.5 rounded-lg p-3.5",
             isShortLandscape ? "w-72" : "w-76 md:w-88",
             drawerRowClass,
           )}
@@ -1705,7 +1817,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         <aside
           data-farm-building-popover={activeBuildingId}
           className={cn(
-            "farm-ledger farm-drawer absolute right-3 bottom-3 z-20 flex max-w-sm flex-col gap-2.5 rounded-lg p-3.5",
+            "farm-ledger farm-drawer farm-bottom-right-dock absolute z-20 flex max-w-sm flex-col gap-2.5 rounded-lg p-3.5",
             isShortLandscape ? "w-72" : "w-76 md:w-88",
             drawerRowClass,
           )}
@@ -1737,7 +1849,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
       ) : !background && !isMobilePortrait && selectedPlot ? (
         <aside
           className={cn(
-            "farm-ledger farm-drawer absolute right-3 bottom-3 z-20 flex max-w-sm flex-col gap-2.5 rounded-lg p-3.5",
+            "farm-ledger farm-drawer farm-bottom-right-dock absolute z-20 flex max-w-sm flex-col gap-2.5 rounded-lg p-3.5",
             isShortLandscape ? "w-72" : "w-72 md:w-84",
             drawerRowClass,
           )}

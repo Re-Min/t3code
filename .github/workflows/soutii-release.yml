@@ -91,12 +91,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          channel="latest"
+          brand="production"
           if [[ "${{ steps.meta.outputs.version }}" == *-nightly.* ]]; then
-            channel="nightly"
+            brand="nightly"
           fi
-          node scripts/apply-web-brand-assets.ts --channel "$channel" apps/web/dist
-          node scripts/apply-web-brand-assets.ts --channel "$channel" apps/server/dist/client
+          node scripts/apply-web-brand-assets.ts "$brand" apps/web/dist
+          node scripts/apply-web-brand-assets.ts "$brand" apps/server/dist/client
 
       - name: Package soutii.com static web archive
         shell: bash
@@ -383,11 +383,17 @@ jobs:
           else
             flags+=(--latest)
           fi
+          notes="Soutii cross-platform release (macOS arm64/x64 DMG, Windows x64 NSIS, Linux x64 AppImage/.deb, Linux x64 self-contained VPS archive, soutii.com static web archive, and native mobile builds)."
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist-release/* --clobber
+            gh release edit "$tag" --title "$title" --notes "$notes" "${flags[@]}"
           else
             gh release create "$tag" dist-release/* \
               --title "$title" \
-              --notes "Soutii cross-platform release (macOS arm64/x64 DMG, Windows x64 NSIS, Linux x64 AppImage/.deb, Linux x64 self-contained VPS archive, and soutii.com static web archive)." \
-              "${flags[@]}"
+              --notes "$notes" \
+              "${flags[@]}" \
+              || {
+                gh release upload "$tag" dist-release/* --clobber
+                gh release edit "$tag" --title "$title" --notes "$notes" "${flags[@]}"
+              }
           fi

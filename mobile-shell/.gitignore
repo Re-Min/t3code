@@ -1,0 +1,15 @@
+node_modules/
+www/
+ios/App/App/public/
+ios/App/build/
+ios/DerivedData/
+android/app/src/main/assets/public/
+android/app/build/
+android/.gradle/
+android/build/
+android/local.properties
+*.apk
+*.aab
+*.ipa
+*.jks
+*.keystore

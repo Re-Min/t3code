@@ -3143,8 +3143,24 @@ html[data-farm-manor="true"].dark
 /* Native desktop titlebar & safe-area gutters for /farm HUD (macOS traffic lights + Windows WCO + iPhone notch). */
 @layer components {
   .farm-hud-header {
+    top: max(0.75rem, env(safe-area-inset-top));
     padding-inline-start: max(0.75rem, env(safe-area-inset-left));
     padding-inline-end: max(0.75rem, env(safe-area-inset-right));
+  }
+
+  .farm-bottom-left-dock {
+    left: max(0.75rem, env(safe-area-inset-left));
+    bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+
+  .farm-bottom-right-dock {
+    right: max(0.75rem, env(safe-area-inset-right));
+    bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+
+  .farm-safe-area-x {
+    padding-inline-start: env(safe-area-inset-left);
+    padding-inline-end: env(safe-area-inset-right);
   }
 
   .wco .farm-hud-header {

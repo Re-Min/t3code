@@ -21,6 +21,7 @@ export const DESKTOP_RENDERER_ORIGINS = [
   "soutii-dev://app",
   "t3code://app",
   "t3code-dev://app",
+  "capacitor://localhost",
 ] as const;
 
 /** MCP refuses every browser Origin with 403, so the browser CORS layer must not answer for it. */
