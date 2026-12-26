@@ -1,0 +1,24 @@
+{
+  "name": "soutii-website",
+  "version": "0.1.17",
+  "private": true,
+  "description": "Soutii (soutii.com) — 16-bit Pixel-Art Manor landing website with playable 2.5D manor sandbox, interactive field guide, and multi-platform download tavern.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 4180",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --port 4180",
+    "typecheck": "tsc -b --noEmit"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "typescript": "^5.9.2",
+    "vite": "^6.3.5"
+  }
+}

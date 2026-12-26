@@ -1,0 +1,49 @@
+name: Soutii Website (soutii.com)
+
+on:
+  push:
+    branches: [main, feat/farm-web]
+    paths:
+      - "website/**"
+      - ".github/workflows/soutii-website.yml"
+  pull_request:
+    paths:
+      - "website/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: soutii-website
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Typecheck & Build Website
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install dependencies
+        working-directory: website
+        run: npm ci
+
+      - name: Typecheck & Build static site
+        working-directory: website
+        run: npm run build
+
+      - name: Upload built site artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: soutii-website-dist
+          path: website/dist
+          retention-days: 14

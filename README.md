@@ -183,9 +183,10 @@ npm run ios:open
 cd android && ./gradlew assembleRelease
 ```
 
-### 3. Self-Host on Your Own Domain / VPS
+### 3. Official Website (`soutii.com`) & Self-Host on Your Own Domain / VPS
 
-A ready-to-deploy systemd + Caddy reverse-proxy + static web bundle kit lives in [deploy/soutii/README.md](./deploy/soutii/README.md).
+- **16-Bit Gamified Website**: A standalone static site matching Soutii's exact pixel-art pipeline — with a playable 2.5D Manor demo, Daylight/Twilight sky cycle, bilingual EN/ZH UI, and OS-aware downloads — lives in [website/README.md](./website/README.md).
+- **Self-Host VPS**: A ready-to-deploy systemd + Caddy reverse-proxy + static web bundle kit lives in [deploy/soutii/README.md](./deploy/soutii/README.md).
 
 ---
 

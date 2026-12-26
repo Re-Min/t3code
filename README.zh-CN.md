@@ -183,9 +183,10 @@ npm run ios:open
 cd android && ./gradlew assembleRelease
 ```
 
-### 3. 自托管到自有域名 / VPS
+### 3. 官方网站（`soutii.com`）与自有域名 / VPS 自托管
 
-[deploy/soutii/README.md](./deploy/soutii/README.md) 提供了完整的 `systemd` + `Caddy` 自动 HTTPS 反代与静态前端部署套件。
+- **16-bit 游戏化官网**：延续同套像素庄园管线，内置可交互试玩 2.5D 庄园、日间/暮光双态天空、中英双语切换与平台自动识别下载驿站，源码见 [website/README.md](./website/README.md)。
+- **VPS 自托管**：[deploy/soutii/README.md](./deploy/soutii/README.md) 提供了完整的 `systemd` + `Caddy` 自动 HTTPS 反代与静态前端部署套件。
 
 ---
 
