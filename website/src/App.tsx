@@ -109,6 +109,7 @@ export function App() {
   );
 
   const primaryDownloadHref = useMemo(() => {
+    if (!release?.assets?.length) return "#download";
     switch (userPlatform) {
       case "mac-arm64":
         return urls.macArm;
@@ -125,7 +126,7 @@ export function App() {
       default:
         return "#download";
     }
-  }, [userPlatform, urls]);
+  }, [release, userPlatform, urls]);
 
   const activeGallery =
     copy.guideSection.galleryTabs.find((g) => g.id === activeGalleryId) ??
@@ -385,7 +386,12 @@ export function App() {
                 </div>
               </div>
               <div className="gallery-screen-wrap">
-                <img src={activeGallery.src} alt={activeGallery.label} />
+                <img
+                  src={activeGallery.src}
+                  alt={activeGallery.label}
+                  loading="lazy"
+                  decoding="async"
+                />
               </div>
               <p className="gallery-caption">{activeGallery.caption}</p>
             </div>
@@ -405,8 +411,10 @@ export function App() {
 
             <div className="mobile-banner-frame">
               <img
-                src="./assets/screens/mobile-showcase.png"
+                src="./assets/screens/mobile-showcase.webp"
                 alt="Soutii iPhone 17 locked-landscape Daylight and Twilight Manor"
+                loading="lazy"
+                decoding="async"
               />
             </div>
 

@@ -455,7 +455,9 @@ interface Props {
 }
 
 export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
+  const cabinetRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [inView, setInView] = useState(true);
   const [plots, setPlots] = useState<DemoPlot[]>(() => INITIAL_PLOTS);
   const [selectedPlotId, setSelectedPlotId] = useState<string | null>("p2");
   const [selectedBuildingId, setSelectedBuildingId] = useState<BuildingInfo["id"] | null>(null);
@@ -569,9 +571,30 @@ export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
     }
   };
 
-  // Main 2.5D pixel-art render loop
+  // 0Hz offscreen idle pause when Manor cabinet scrolls out of view or tab is hidden
   useEffect(() => {
-    if (!assetsReady) return;
+    const el = cabinetRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    let visible = true;
+    const sync = () => setInView(visible && !document.hidden);
+    const io = new IntersectionObserver(
+      (entries) => {
+        visible = entries[0]?.isIntersecting ?? true;
+        sync();
+      },
+      { rootMargin: "120px" },
+    );
+    io.observe(el);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      io.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+
+  // Main 2.5D pixel-art render loop (pauses at 0Hz when off-screen)
+  useEffect(() => {
+    if (!assetsReady || !inView) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -836,7 +859,7 @@ export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
 
     rafId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(rafId);
-  }, [assetsReady]);
+  }, [assetsReady, inView]);
 
   // Hit-test pointer against plots and building plaques
   const hitTest = (clientX: number, clientY: number) => {
@@ -1032,7 +1055,7 @@ export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
     copy.buildingsSection.items.find((b) => b.id === selectedBuildingId) ?? null;
 
   return (
-    <div className="sandbox-cabinet">
+    <div ref={cabinetRef} className="sandbox-cabinet">
       {/* Top In-Game Manor HUD Bar */}
       <div className="sandbox-hud">
         <div className="sandbox-hud-left">
@@ -1088,7 +1111,14 @@ export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
         </div>
       </div>
 
-      {counts.needs === 0 && <div className="quest-banner">✦ {copy.sandbox.questComplete}</div>}
+      {counts.needs === 0 && (
+        <div className="quest-banner">
+          <span>✦ {copy.sandbox.questComplete}</span>
+          <a href="#download" className="quest-banner-cta">
+            ▶ {copy.nav.download}
+          </a>
+        </div>
+      )}
 
       {/* Playable Stage Grid: 2.5D Pixel Canvas + Side Parchment Inspector */}
       <div className="sandbox-body">
@@ -1105,6 +1135,49 @@ export function InteractiveManorStage({ locale, theme, copy, onToast }: Props) {
             aria-label="Interactive Soutii 2.5D Pixel-Art Manor"
           />
           <div className="sandbox-hint-strip">{copy.sandbox.hint}</div>
+          <div className="mobile-plot-strip" aria-label="Quick select manor plots">
+            {plots
+              .filter((p) => ["approval", "ripe", "wilted", "worktree", "empty"].includes(p.stage))
+              .slice(0, 5)
+              .map((p) => {
+                const icon =
+                  p.stage === "approval"
+                    ? "!"
+                    : p.stage === "ripe"
+                      ? "🌻"
+                      : p.stage === "wilted"
+                        ? "✕"
+                        : p.stage === "worktree"
+                          ? "🎃"
+                          : "+";
+                const shortLabel = (locale === "zh" ? p.titleZh : p.titleEn).slice(0, 14);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`mobile-plot-chip ${selectedPlotId === p.id ? "is-selected" : ""}`}
+                    onClick={() => {
+                      manorSfx.select();
+                      setSelectedPlotId(p.id);
+                      setSelectedBuildingId(null);
+                    }}
+                  >
+                    <span>{icon}</span> {shortLabel}
+                  </button>
+                );
+              })}
+            <button
+              type="button"
+              className={`mobile-plot-chip ${selectedBuildingId === "watermill" ? "is-selected" : ""}`}
+              onClick={() => {
+                manorSfx.building();
+                setSelectedBuildingId("watermill");
+                setSelectedPlotId(null);
+              }}
+            >
+              ⚙ {copy.buildingsSection.items[0]?.name}
+            </button>
+          </div>
         </div>
 
         {/* Live Plot / Building Inspector */}
