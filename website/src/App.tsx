@@ -21,13 +21,17 @@ vp dev`;
 
 const GATEKEEPER_CMD = `xattr -cr "/Applications/Soutii (Beta).app"`;
 
+const LOCALE_STORAGE_KEY = "soutii-site-locale-v2";
+
 function resolveInitialLocale(): Locale {
   if (typeof window === "undefined") return "en";
   try {
-    const saved = localStorage.getItem("soutii-site-locale");
+    const param = new URLSearchParams(window.location.search).get("lang");
+    if (param === "en" || param === "zh") return param;
+    const saved = localStorage.getItem(LOCALE_STORAGE_KEY);
     if (saved === "en" || saved === "zh") return saved;
   } catch {}
-  return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
+  return "en";
 }
 
 function resolveInitialTheme(): ThemeMode {
@@ -60,7 +64,6 @@ export function App() {
     document.title = copy.metaTitle;
     try {
       localStorage.setItem("soutii-site-theme", theme);
-      localStorage.setItem("soutii-site-locale", locale);
     } catch {}
   }, [theme, locale, copy.metaTitle]);
 
@@ -180,6 +183,9 @@ export function App() {
                 const next: Locale = locale === "en" ? "zh" : "en";
                 setLocale(next);
                 setActiveGalleryId(next === "zh" ? "zh-light" : "daylight");
+                try {
+                  localStorage.setItem(LOCALE_STORAGE_KEY, next);
+                } catch {}
               }}
             >
               {locale === "en" ? "中文" : "EN"}
