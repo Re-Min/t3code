@@ -247,9 +247,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
   const { isMobile, setOpenMobile } = useSidebarMobile();
-  const isOnUtilityPage = useLocation({
-    select: (location) => isSidebarUtilityPage(location.pathname),
+  const pathname = useLocation({
+    select: (location) => location.pathname,
   });
+  const isOnUtilityPage = isSidebarUtilityPage(pathname);
+  const isOnFarmPage = /^\/farm\/?$/.test(pathname);
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
@@ -295,14 +297,45 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     // Keep room for undo and updates at the minimum sidebar width.
     <SidebarMenu className="flex-row items-center @max-[14.5rem]:has-[[data-host-pressure]]:[&_[data-size=icon]]:max-w-6">
       {isOnUtilityPage ? (
-        <SidebarMenuItem className="min-w-0 flex-1">
-          <SidebarMenuButton onClick={handleBackClick}>
-            <ArrowLeftIcon />
-            <span>
-              <T>Back</T>
-            </span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
+        <>
+          <SidebarMenuItem className="min-w-0 flex-1">
+            <SidebarMenuButton onClick={handleBackClick}>
+              <ArrowLeftIcon />
+              <span>
+                <T>Back</T>
+              </span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarUtilityItem
+            icon={
+              <>
+                <SettingsIcon />
+                {hasMcpFailures ? (
+                  <span
+                    aria-hidden
+                    className="absolute right-1 top-1 size-2 rounded-full bg-warning ring-2 ring-sidebar"
+                  />
+                ) : null}
+              </>
+            }
+            label={gt`Settings`}
+            onClick={handleSettingsClick}
+          />
+          {!isOnFarmPage ? (
+            <SidebarUtilityItem
+              icon={<SproutIcon />}
+              label={gt`Farm manor`}
+              onClick={handleFarmClick}
+            />
+          ) : null}
+          {!hiddenEntries.includes("usage") ? (
+            <SidebarUtilityItem
+              icon={<ChartNoAxesColumnIcon />}
+              label={gt`Usage`}
+              onClick={handleUsageClick}
+            />
+          ) : null}
+        </>
       ) : (
         <>
           <SidebarUtilityItem

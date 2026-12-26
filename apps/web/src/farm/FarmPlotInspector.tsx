@@ -36,6 +36,7 @@ import type { DiscoveredLocalServer } from "@t3tools/contracts/preview";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import type { T3ProjectFileScript } from "@t3tools/contracts/t3ProjectFile";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { projectScriptTerminalInput, resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { T, msg, part, plural, useGT, useMessages } from "gt-react";
@@ -44,7 +45,11 @@ import {
   ArrowUpIcon,
   BotIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   ClockIcon,
+  Code2Icon,
+  CopyIcon,
   DownloadIcon,
   EllipsisIcon,
   EyeIcon,
@@ -58,9 +63,12 @@ import {
   PinOffIcon,
   PlusIcon,
   RotateCcwIcon,
+  SendHorizontalIcon,
+  SettingsIcon,
   SquareIcon,
   SunIcon,
   TerminalIcon,
+  Trash2Icon,
   XIcon,
   ZoomInIcon,
 } from "lucide-react";
@@ -85,11 +93,17 @@ import { Button } from "~/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { toastManager } from "~/components/ui/toast";
+import { openInEditorMenuLabel } from "~/editorLabels";
+import { useOpenInPreferredEditor, usePreferredEditor } from "~/editorPreferences";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { useNowSecond } from "~/hooks/useNowSecond";
+import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
 import { useClientSettings } from "~/hooks/useSettings";
+import { useT3ProjectFileState } from "~/hooks/useT3ProjectFileScripts";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { useThreadActions } from "~/hooks/useThreadActions";
+import { newMessageId } from "~/lib/utils";
 import { useThreadDiscoveredPorts } from "~/portDiscoveryState";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { derivePendingApprovals } from "~/session-logic";
@@ -110,8 +124,10 @@ import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { vcsEnvironment } from "~/state/vcs";
 import { useTerminalUiStateStore } from "~/terminalUiStateStore";
 import { formatUpcomingTimestamp } from "~/timestampFormat";
+import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE } from "~/types";
 import {
   isPlotActiveWorkStage,
+  type FarmDraftPlot,
   type FarmPlotItem,
   type FarmPlotStage,
   type FarmProjectPlot,
@@ -189,6 +205,14 @@ export function useFarmStageLabel(): (stage: FarmPlotStage) => string {
   };
 }
 
+function redactBroadcastHomePath(workspaceRoot: string, broadcastMode: boolean): string {
+  if (!broadcastMode) return workspaceRoot;
+  return workspaceRoot
+    .replace(/^\/Users\/[^/]+/, "~")
+    .replace(/^\/home\/[^/]+/, "~")
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+/, "~");
+}
+
 function WorkingDurationTag({ startedAt }: { readonly startedAt: string }) {
   const m = useMessages();
   const nowMs = useNowSecond();
@@ -205,14 +229,32 @@ function WorkingDurationTag({ startedAt }: { readonly startedAt: string }) {
 const selectGuestShare = (thread: EnvironmentThreadStructure | null) =>
   thread?.projection.thread.guestShare ?? null;
 
+const selectLatestAssistantSnippet = (thread: EnvironmentThreadStructure | null): string | null => {
+  const messages = thread?.projection.messages;
+  if (!messages || messages.length === 0) return null;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message?.role === "assistant") {
+      const cleaned = message.text.trim().replace(/\s+/g, " ");
+      if (cleaned.length > 0) return cleaned;
+    }
+  }
+  return null;
+};
+
 export interface FarmPlotInspectorProps {
   readonly plot: Exclude<FarmPlotItem, { readonly kind: "empty" }>;
   readonly nowIso: string;
+  readonly broadcastMode?: boolean;
   readonly renameRequestToken?: number | null;
+  readonly onConsumeRenameRequest?: () => void;
   readonly onClose: () => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
+  readonly onOpenDraft?: (draftId: string) => void;
+  readonly onDiscardDraft?: (draftId: string) => void;
   readonly onZoomProject: (projectKey: string) => void;
   readonly onNewThreadInProject: (plot: FarmProjectPlot) => void;
+  readonly onOpenProjectSettings?: (plot: FarmProjectPlot) => void;
   readonly onPreparingStagesChange?: (stagesDone: number | null) => void;
 }
 
@@ -223,21 +265,39 @@ export function FarmPlotInspector(props: FarmPlotInspectorProps) {
         key={props.plot.key}
         plot={props.plot}
         nowIso={props.nowIso}
+        broadcastMode={props.broadcastMode ?? false}
         renameRequestToken={props.renameRequestToken ?? null}
+        onConsumeRenameRequest={props.onConsumeRenameRequest}
         onClose={props.onClose}
         onOpenThread={props.onOpenThread}
         onPreparingStagesChange={props.onPreparingStagesChange}
       />
     );
   }
+  if (props.plot.kind === "draft") {
+    const draftPlot = props.plot;
+    return (
+      <DraftPlotInspector
+        key={draftPlot.key}
+        plot={draftPlot}
+        broadcastMode={props.broadcastMode ?? false}
+        onClose={props.onClose}
+        onOpenDraft={() => props.onOpenDraft?.(draftPlot.draftId)}
+        onDiscardDraft={() => props.onDiscardDraft?.(draftPlot.draftId)}
+      />
+    );
+  }
+  const projectPlot = props.plot;
   return (
     <ProjectPlotInspector
-      key={props.plot.key}
-      plot={props.plot}
+      key={projectPlot.key}
+      plot={projectPlot}
+      broadcastMode={props.broadcastMode ?? false}
       onClose={props.onClose}
-      onZoomIn={() => props.onZoomProject(props.plot.key)}
-      onNewThread={() => props.onNewThreadInProject(props.plot as FarmProjectPlot)}
+      onZoomIn={() => props.onZoomProject(projectPlot.key)}
+      onNewThread={() => props.onNewThreadInProject(projectPlot)}
       onOpenThread={props.onOpenThread}
+      onOpenSettings={() => props.onOpenProjectSettings?.(projectPlot)}
     />
   );
 }
@@ -245,14 +305,18 @@ export function FarmPlotInspector(props: FarmPlotInspectorProps) {
 function ThreadPlotInspector({
   plot,
   nowIso,
+  broadcastMode,
   renameRequestToken,
+  onConsumeRenameRequest,
   onClose,
   onOpenThread,
   onPreparingStagesChange,
 }: {
   readonly plot: FarmThreadPlot;
   readonly nowIso: string;
+  readonly broadcastMode: boolean;
   readonly renameRequestToken: number | null;
+  readonly onConsumeRenameRequest?: (() => void) | undefined;
   readonly onClose: () => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
   readonly onPreparingStagesChange?: ((stagesDone: number | null) => void) | undefined;
@@ -288,6 +352,10 @@ function ThreadPlotInspector({
     environmentThreadDetails.quietThreadAtom(threadRef),
     selectGuestShare,
   );
+  const latestAssistantSnippet = useAtomValue(
+    environmentThreadDetails.quietThreadAtom(threadRef),
+    selectLatestAssistantSnippet,
+  );
   const discoveredPorts = useThreadDiscoveredPorts({
     environmentId: plot.environmentId,
     threadId: plot.threadId,
@@ -301,7 +369,7 @@ function ThreadPlotInspector({
     gitCwd
       ? vcsEnvironment.status({
           environmentId: plot.environmentId,
-          input: { cwd: gitCwd, includeRemote: true, omitWorkingTreeFiles: true },
+          input: { cwd: gitCwd, includeRemote: true, omitWorkingTreeFiles: false },
         })
       : null,
   );
@@ -319,6 +387,19 @@ function ThreadPlotInspector({
   const projectScripts = project
     ? resolveProjectScripts(serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS, project)
     : [];
+  const t3ProjectFile = useT3ProjectFileState(plot.environmentId, gitCwd);
+  const savedScriptNames = new Set(projectScripts.map((script) => script.name.toLowerCase()));
+  const unimportedFileScripts = t3ProjectFile.scripts.filter(
+    (script) => !savedScriptNames.has(script.name.toLowerCase()),
+  );
+
+  const availableEditors = serverConfig?.availableEditors ?? [];
+  const [preferredEditor] = usePreferredEditor(availableEditors);
+  const openInPreferredEditor = useOpenInPreferredEditor(
+    plot.environmentId,
+    availableEditors,
+    project?.workspaceRoot ?? undefined,
+  );
 
   const completedSetupStages =
     worktreeSetup?.stages.filter((stage) => stage.status === "done" || stage.status === "skipped")
@@ -341,6 +422,9 @@ function ThreadPlotInspector({
   const updateMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
+  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
   const interruptTurn = useOrchestrationCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
@@ -360,6 +444,9 @@ function ThreadPlotInspector({
   );
   const [renamingTitle, setRenamingTitle] = useState<string | null>(null);
   const [handledRenameToken, setHandledRenameToken] = useState<number | null>(null);
+  const [showChangedFiles, setShowChangedFiles] = useState(false);
+  const [quickReplyText, setQuickReplyText] = useState("");
+  const [sendingQuickReply, setSendingQuickReply] = useState(false);
   const renameCommittedRef = useRef(false);
 
   const startRename = () => {
@@ -377,6 +464,7 @@ function ThreadPlotInspector({
 
   const commitRename = (rawTitle: string) => {
     setRenamingTitle(null);
+    onConsumeRenameRequest?.();
     if (!canOperate) return;
     const trimmed = rawTitle.trim();
     if (trimmed.length === 0) {
@@ -477,6 +565,54 @@ function ThreadPlotInspector({
       }
     }
     onOpenThread(threadRef);
+  };
+
+  const handleOpenInEditor = async () => {
+    if (!gitCwd) return;
+    const result = await openInPreferredEditor(gitCwd);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not open editor")),
+        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+      });
+    }
+  };
+
+  const handleSendQuickReply = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const text = quickReplyText.trim();
+    if (!text || !canOperate || sendingQuickReply) return;
+    setSendingQuickReply(true);
+    const result = await startTurn({
+      environmentId: plot.environmentId,
+      input: {
+        threadId: plot.threadId,
+        message: {
+          messageId: newMessageId(),
+          role: "user",
+          text,
+          attachments: [],
+        },
+        runtimeMode: plot.thread.runtimeMode ?? DEFAULT_RUNTIME_MODE,
+        interactionMode: plot.thread.interactionMode ?? DEFAULT_INTERACTION_MODE,
+        dispatchMode: "queue",
+      },
+    });
+    setSendingQuickReply(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not send reply")),
+        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+      });
+      return;
+    }
+    setQuickReplyText("");
+    toastManager.add({
+      type: "success",
+      title: gt`Sent reply to ${{ thread: plot.label }}`,
+    });
   };
 
   const handleRespondToApproval = async (
@@ -681,7 +817,14 @@ function ThreadPlotInspector({
     }
   };
 
-  const handleRunProjectScript = async (script: ProjectScript) => {
+  const runScriptCommand = async (script: {
+    readonly id: string;
+    readonly name: string;
+    readonly command: string;
+    readonly stopOnSettle?: boolean | undefined;
+    readonly autoOpenPreview?: boolean | undefined;
+    readonly previewUrl?: string | null | undefined;
+  }) => {
     if (!project || !canOperateTerminal || runningScriptId !== null) return;
     const targetCwd = gitCwd ?? project.workspaceRoot;
     setRunningScriptId(script.id);
@@ -738,8 +881,32 @@ function ThreadPlotInspector({
     toastManager.add({
       type: "success",
       title: m(msg`Started "${{ name: script.name }}"`),
+      actionProps: {
+        children: gt`Open terminal`,
+        onClick: () => openWithSurface("terminal"),
+      },
     });
   };
+
+  const handleRunProjectScript = (script: ProjectScript) =>
+    runScriptCommand({
+      id: script.id,
+      name: script.name,
+      command: script.command,
+      stopOnSettle: script.stopOnSettle,
+      autoOpenPreview: script.autoOpenPreview,
+      previewUrl: script.previewUrl,
+    });
+
+  const handleRunFileScript = (script: T3ProjectFileScript, index: number) =>
+    runScriptCommand({
+      id: `t3-file:${index}:${script.name}`,
+      name: script.name,
+      command: script.command,
+      stopOnSettle: script.stopOnSettle,
+      autoOpenPreview: script.autoOpenPreview,
+      previewUrl: script.previewUrl,
+    });
 
   const visiblePullRequests = pullRequestListLines(
     resolveThreadPullRequestChains(plot.thread.pullRequests),
@@ -747,7 +914,9 @@ function ThreadPlotInspector({
     .map((line) => line.link)
     .slice(0, 2);
   const visibleIssues = (plot.thread.issues ?? []).slice(0, 3);
-  const vcsFileCount = vcsStatus?.workingTree.fileCount ?? vcsStatus?.workingTree.files.length ?? 0;
+  const workingTreeFiles = vcsStatus?.workingTree.files ?? [];
+  const vcsFileCount =
+    workingTreeFiles.length > 0 ? workingTreeFiles.length : (vcsStatus?.workingTree.fileCount ?? 0);
   const canFastForwardPull =
     vcsStatus !== null &&
     vcsStatus.isRepo &&
@@ -756,6 +925,11 @@ function ThreadPlotInspector({
     vcsStatus.aheadCount === 0 &&
     !vcsStatus.hasWorkingTreeChanges &&
     canWriteVcs;
+  const behindTooltip = vcsStatus?.hasWorkingTreeChanges
+    ? gt`Commit or stash local changes to fast-forward pull`
+    : (vcsStatus?.aheadCount ?? 0) > 0
+      ? gt`Branch diverged from upstream. Open terminal to rebase or merge.`
+      : gt`${{ count: vcsStatus?.behindCount ?? 0 }} behind upstream`;
 
   const prBadgeVariant =
     plot.prHealth === "failing"
@@ -768,6 +942,8 @@ function ThreadPlotInspector({
 
   const runningSetupStage =
     worktreeSetup?.stages.find((stage) => stage.status === "running") ?? null;
+  const canQuickReply =
+    canOperate && !activeWork && plot.stage !== "offline" && plot.stage !== "settled";
 
   return (
     <>
@@ -778,6 +954,12 @@ function ThreadPlotInspector({
             <Badge size="sm" variant={farmStageBadgeVariant(plot.stage)}>
               {stageLabel(plot.stage)}
             </Badge>
+            {plot.isPinned ? (
+              <Badge size="sm" variant="secondary">
+                <PinIcon />
+                <T>Pinned</T>
+              </Badge>
+            ) : null}
             {plot.isWorktree ? (
               <Badge size="sm" variant="outline">
                 <GitBranchIcon />
@@ -829,6 +1011,7 @@ function ThreadPlotInspector({
                   event.stopPropagation();
                   renameCommittedRef.current = true;
                   setRenamingTitle(null);
+                  onConsumeRenameRequest?.();
                 }
               }}
             />
@@ -840,14 +1023,28 @@ function ThreadPlotInspector({
               {plot.label}
             </h2>
           )}
-          <p className="truncate text-xs text-muted-foreground">
-            {plot.projectTitle}
-            {plot.branch ? ` · ${plot.branch}` : ""}
-            {plot.modelLabel ? ` · ${plot.modelLabel}` : ""}
-            {plot.isSnoozed && plot.snoozedUntil
-              ? ` · ${snoozeWakeLabel(plot.snoozedUntil, { now: nowIso }, m)}`
-              : ""}
-          </p>
+          {/* Independent flex spans keep separators glued to wrapped items so no dangling dot appears */}
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+            <span className="max-w-32 truncate">{plot.projectTitle}</span>
+            {plot.branch ? (
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <span aria-hidden>·</span>
+                <span className="max-w-28 truncate font-mono text-2xs">{plot.branch}</span>
+              </span>
+            ) : null}
+            {plot.modelLabel ? (
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <span aria-hidden>·</span>
+                <span className="max-w-28 truncate">{plot.modelLabel}</span>
+              </span>
+            ) : null}
+            {plot.isSnoozed && plot.snoozedUntil ? (
+              <span className="inline-flex shrink-0 items-center gap-1">
+                <span aria-hidden>·</span>
+                <span>{snoozeWakeLabel(plot.snoozedUntil, { now: nowIso }, m)}</span>
+              </span>
+            ) : null}
+          </div>
         </div>
         <Button size="icon-xs" variant="ghost" aria-label={gt`Close inspector`} onClick={onClose}>
           <XIcon />
@@ -1068,68 +1265,120 @@ function ThreadPlotInspector({
           </p>
         ) : null}
 
-        {/* Lazy Git / VCS working-tree & upstream sync summary */}
+        {/* Latest assistant message preview for at-a-glance triage (hidden in Broadcast Mode) */}
+        {latestAssistantSnippet && !broadcastMode ? (
+          <section
+            aria-label={gt`Latest reply`}
+            className="rounded-md border border-border/50 bg-background/35 px-2.5 py-1.5 text-2xs text-muted-foreground"
+          >
+            <p className="line-clamp-2 text-foreground/85">{latestAssistantSnippet}</p>
+          </section>
+        ) : null}
+
+        {/* Lazy Git / VCS working-tree & upstream sync summary with expandable file preview */}
         {vcsStatus?.isRepo ? (
           <section
             aria-label={gt`Repository status`}
-            className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-border/60 bg-background/45 px-2.5 py-1.5 text-xs"
+            className="flex flex-col gap-1.5 rounded-md border border-border/60 bg-background/45 px-2.5 py-1.5 text-xs"
           >
-            <button
-              type="button"
-              className="flex min-w-0 items-center gap-1.5 text-left transition-colors hover:text-foreground"
-              onClick={() => openWithSurface("diff")}
-            >
-              <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
-              {vcsStatus.hasWorkingTreeChanges ? (
-                <span className="flex items-center gap-1.5 font-mono text-2xs tabular-nums">
-                  <span className="text-success">+{vcsStatus.workingTree.insertions}</span>
-                  <span className="text-destructive">-{vcsStatus.workingTree.deletions}</span>
-                  <span className="font-sans text-muted-foreground">
-                    {gt`${plural(
-                      { count: vcsFileCount },
-                      {
-                        one: part`${{ count: vcsFileCount }} file`,
-                        other: part`${{ count: vcsFileCount }} files`,
-                      },
-                    )}`}
-                  </span>
-                </span>
-              ) : (
-                <span className="text-2xs text-muted-foreground">
-                  <T>Clean tree</T>
-                </span>
-              )}
-            </button>
-
-            <div className="flex items-center gap-1.5">
-              {vcsStatus.hasUpstream && (vcsStatus.aheadCount > 0 || vcsStatus.behindCount > 0) ? (
-                <span className="flex items-center gap-1 font-mono text-2xs text-muted-foreground tabular-nums">
-                  {vcsStatus.aheadCount > 0 ? (
-                    <span className="inline-flex items-center gap-0.5">
-                      <ArrowUpIcon className="size-3" />
-                      {vcsStatus.aheadCount}
-                    </span>
-                  ) : null}
-                  {vcsStatus.behindCount > 0 ? (
-                    <span className="inline-flex items-center gap-0.5 text-warning">
-                      <ArrowDownIcon className="size-3" />
-                      {vcsStatus.behindCount}
-                    </span>
-                  ) : null}
-                </span>
-              ) : null}
-              {canFastForwardPull ? (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={pullingVcs}
-                  onClick={() => void handlePullVcs()}
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex min-w-0 items-center gap-1">
+                <button
+                  type="button"
+                  className="flex min-w-0 items-center gap-1.5 text-left transition-colors hover:text-foreground"
+                  onClick={() => openWithSurface("diff")}
                 >
-                  <DownloadIcon />
-                  <span>{pullingVcs ? <T>Pulling…</T> : <T>Pull</T>}</span>
-                </Button>
-              ) : null}
+                  <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  {vcsStatus.hasWorkingTreeChanges ? (
+                    <span className="flex items-center gap-1.5 font-mono text-2xs tabular-nums">
+                      <span className="text-success">+{vcsStatus.workingTree.insertions}</span>
+                      <span className="text-destructive">-{vcsStatus.workingTree.deletions}</span>
+                      <span className="font-sans text-muted-foreground">
+                        {gt`${plural(
+                          { count: vcsFileCount },
+                          {
+                            one: part`${{ count: vcsFileCount }} file`,
+                            other: part`${{ count: vcsFileCount }} files`,
+                          },
+                        )}`}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-2xs text-muted-foreground">
+                      <T>Clean tree</T>
+                    </span>
+                  )}
+                </button>
+                {workingTreeFiles.length > 0 ? (
+                  <Button
+                    size="icon-tiny"
+                    variant="ghost"
+                    aria-label={showChangedFiles ? gt`Hide changed files` : gt`Show changed files`}
+                    aria-expanded={showChangedFiles}
+                    onClick={() => setShowChangedFiles((prev) => !prev)}
+                  >
+                    {showChangedFiles ? <ChevronUpIcon /> : <ChevronDownIcon />}
+                  </Button>
+                ) : null}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {vcsStatus.hasUpstream &&
+                (vcsStatus.aheadCount > 0 || vcsStatus.behindCount > 0) ? (
+                  <span className="flex items-center gap-1 font-mono text-2xs text-muted-foreground tabular-nums">
+                    {vcsStatus.aheadCount > 0 ? (
+                      <span className="inline-flex items-center gap-0.5">
+                        <ArrowUpIcon className="size-3" />
+                        {vcsStatus.aheadCount}
+                      </span>
+                    ) : null}
+                    {vcsStatus.behindCount > 0 ? (
+                      <SharedTooltipTrigger
+                        render={
+                          <span className="inline-flex cursor-help items-center gap-0.5 text-warning">
+                            <ArrowDownIcon className="size-3" />
+                            {vcsStatus.behindCount}
+                          </span>
+                        }
+                        label={behindTooltip}
+                      />
+                    ) : null}
+                  </span>
+                ) : null}
+                {canFastForwardPull ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={pullingVcs}
+                    onClick={() => void handlePullVcs()}
+                  >
+                    <DownloadIcon />
+                    <span>{pullingVcs ? <T>Pulling…</T> : <T>Pull</T>}</span>
+                  </Button>
+                ) : null}
+              </div>
             </div>
+
+            {showChangedFiles && workingTreeFiles.length > 0 ? (
+              <div className="flex flex-col gap-0.5 border-t border-border/40 pt-1">
+                {workingTreeFiles.slice(0, 5).map((file) => (
+                  <div key={file.path} className="flex items-center justify-between gap-2 text-2xs">
+                    <span className="min-w-0 truncate font-mono text-muted-foreground">
+                      {file.path}
+                    </span>
+                    <span className="shrink-0 font-mono tabular-nums">
+                      <span className="text-success">+{file.insertions}</span>{" "}
+                      <span className="text-destructive">-{file.deletions}</span>
+                    </span>
+                  </div>
+                ))}
+                {workingTreeFiles.length > 5 ? (
+                  <span className="text-2xs text-muted-foreground">
+                    {gt`+${{ count: workingTreeFiles.length - 5 }} more`}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
           </section>
         ) : null}
 
@@ -1270,8 +1519,10 @@ function ThreadPlotInspector({
           </section>
         ) : null}
 
-        {/* Project Scripts quick-launch strip */}
-        {projectScripts.length > 0 && canOperateTerminal && project ? (
+        {/* Project Scripts & unimported t3.json Scripts quick-launch strip */}
+        {(projectScripts.length > 0 || unimportedFileScripts.length > 0) &&
+        canOperateTerminal &&
+        project ? (
           <div className="flex flex-wrap items-center gap-1">
             {projectScripts.slice(0, 4).map((script) => (
               <Button
@@ -1285,11 +1536,59 @@ function ThreadPlotInspector({
                 <span className="max-w-24 truncate">{script.name}</span>
               </Button>
             ))}
+            {unimportedFileScripts
+              .slice(0, Math.max(0, 4 - projectScripts.length))
+              .map((script, idx) => (
+                <SharedTooltipTrigger
+                  key={`t3json:${script.name}:${script.command}`}
+                  render={
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={runningScriptId !== null}
+                      onClick={() => void handleRunFileScript(script, idx)}
+                    >
+                      <ScriptIcon icon={script.icon ?? "play"} className="size-3" />
+                      <span className="max-w-24 truncate">{script.name}</span>
+                    </Button>
+                  }
+                  label={gt`Run from t3.json`}
+                />
+              ))}
           </div>
+        ) : null}
+
+        {/* Inline 1-line Quick Reply so users can steer a plot without leaving /farm */}
+        {canQuickReply ? (
+          <form onSubmit={(event) => void handleSendQuickReply(event)} className="flex gap-1">
+            <input
+              type="text"
+              value={quickReplyText}
+              disabled={sendingQuickReply}
+              aria-label={gt`Quick reply`}
+              placeholder={gt`Send quick reply…`}
+              className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background/80 px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+              onChange={(event) => setQuickReplyText(event.currentTarget.value)}
+            />
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  type="submit"
+                  size="icon-xs"
+                  variant="secondary"
+                  disabled={sendingQuickReply || quickReplyText.trim().length === 0}
+                  aria-label={gt`Send reply`}
+                >
+                  <SendHorizontalIcon />
+                </Button>
+              }
+              label={gt`Send quick reply`}
+            />
+          </form>
         ) : null}
       </div>
 
-      {/* Direct right-panel surface shortcuts (sets surface in store before navigating) */}
+      {/* Direct right-panel surface & editor shortcuts */}
       <div className="flex flex-wrap items-center gap-1 border-y border-border/50 py-1.5">
         <Button size="xs" variant="ghost" onClick={() => openWithSurface("diff")}>
           <FileDiffIcon />
@@ -1304,6 +1603,19 @@ function ThreadPlotInspector({
             {runningTerminalIds.length > 0 ? ` (${runningTerminalIds.length})` : ""}
           </span>
         </Button>
+        {availableEditors.length > 0 && gitCwd ? (
+          <SharedTooltipTrigger
+            render={
+              <Button size="xs" variant="ghost" onClick={() => void handleOpenInEditor()}>
+                <Code2Icon />
+                <span>
+                  <T>Editor</T>
+                </span>
+              </Button>
+            }
+            label={openInEditorMenuLabel(preferredEditor, m)}
+          />
+        ) : null}
         {plot.runningSubagentCount > 0 ? (
           <Button size="xs" variant="ghost" onClick={() => openWithSurface("subagents")}>
             <BotIcon />
@@ -1473,10 +1785,10 @@ function ThreadPlotInspector({
               aria-label={gt`More thread actions`}
               onClick={(event) => {
                 const rect = event.currentTarget.getBoundingClientRect();
-                // Spawn left/above trigger so the menu never covers the button or puts Archive under the cursor.
+                // Keep the fallback context menu inside short landscape viewports and off the trigger.
                 actionMenu.openMenu({
-                  x: Math.max(8, rect.left - 248),
-                  y: Math.max(8, rect.top - 460),
+                  x: Math.max(8, Math.min(rect.left - 248, window.innerWidth - 260)),
+                  y: Math.max(8, Math.min(rect.top - 420, window.innerHeight - 340)),
                 });
               }}
             >
@@ -1490,22 +1802,150 @@ function ThreadPlotInspector({
   );
 }
 
+function DraftPlotInspector({
+  plot,
+  broadcastMode,
+  onClose,
+  onOpenDraft,
+  onDiscardDraft,
+}: {
+  readonly plot: FarmDraftPlot;
+  readonly broadcastMode: boolean;
+  readonly onClose: () => void;
+  readonly onOpenDraft: () => void;
+  readonly onDiscardDraft: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge size="sm" variant="outline">
+              <T>Unsent draft</T>
+            </Badge>
+            {plot.attachmentCount > 0 ? (
+              <Badge size="sm" variant="secondary">
+                {gt`${plural(
+                  { count: plot.attachmentCount },
+                  {
+                    one: part`${{ count: plot.attachmentCount }} attachment`,
+                    other: part`${{ count: plot.attachmentCount }} attachments`,
+                  },
+                )}`}
+              </Badge>
+            ) : null}
+          </div>
+          <h2 className="truncate text-sm font-semibold text-foreground">
+            {plot.label || gt`Unsent draft`}
+          </h2>
+          <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+            <span className="max-w-36 truncate">{plot.projectTitle}</span>
+            {plot.branch ? (
+              <>
+                <span aria-hidden>·</span>
+                <span className="max-w-28 truncate font-mono text-2xs">{plot.branch}</span>
+              </>
+            ) : null}
+          </div>
+        </div>
+        <Button size="icon-xs" variant="ghost" aria-label={gt`Close inspector`} onClick={onClose}>
+          <XIcon />
+        </Button>
+      </div>
+
+      {plot.promptPreview && !broadcastMode ? (
+        <p className="line-clamp-4 rounded-md border border-border/50 bg-background/40 px-2.5 py-2 text-xs text-foreground/90">
+          {plot.promptPreview}
+        </p>
+      ) : null}
+
+      <div className="flex items-center gap-1.5">
+        <Button size="sm" variant="default" className="flex-1" onClick={onOpenDraft}>
+          <MessageSquareIcon />
+          <span>
+            <T>Continue draft</T>
+          </span>
+        </Button>
+        <SharedTooltipTrigger
+          render={
+            <Button
+              size="icon-sm"
+              variant="outline"
+              aria-label={gt`Discard draft`}
+              onClick={onDiscardDraft}
+            >
+              <Trash2Icon />
+            </Button>
+          }
+          label={gt`Discard draft`}
+        />
+      </div>
+    </>
+  );
+}
+
 function ProjectPlotInspector({
   plot,
+  broadcastMode,
   onClose,
   onZoomIn,
   onNewThread,
   onOpenThread,
+  onOpenSettings,
 }: {
   readonly plot: FarmProjectPlot;
+  readonly broadcastMode: boolean;
   readonly onClose: () => void;
   readonly onZoomIn: () => void;
   readonly onNewThread: () => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
+  readonly onOpenSettings: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const stageLabel = useFarmStageLabel();
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(plot.environmentId));
+  const availableEditors = serverConfig?.availableEditors ?? [];
+  const [preferredEditor] = usePreferredEditor(availableEditors);
+  const openInPreferredEditor = useOpenInPreferredEditor(
+    plot.environmentId,
+    availableEditors,
+    plot.workspaceRoot,
+  );
+  const { canPinProjectGroup, toggleProjectGroupPin } = useProjectPin();
+  const pinGroup = {
+    memberProjects: [
+      {
+        environmentId: plot.environmentId,
+        id: plot.projectId,
+        environmentLabel: plot.environmentLabel,
+      },
+    ],
+    pinned: plot.isPinned,
+  };
+  const canPin = canPinProjectGroup(pinGroup);
   const previewThreads = plot.threads.slice(0, 5);
+  const displayWorkspaceRoot = redactBroadcastHomePath(plot.workspaceRoot, broadcastMode);
+
+  const handleCopyPath = () => {
+    void writeTextToClipboard(plot.workspaceRoot).then((ok) => {
+      if (ok) {
+        toastManager.add({ type: "success", title: gt`Copied path` });
+      }
+    });
+  };
+
+  const handleOpenInEditor = async () => {
+    const result = await openInPreferredEditor(plot.workspaceRoot);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not open editor")),
+        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+      });
+    }
+  };
 
   return (
     <>
@@ -1524,6 +1964,17 @@ function ProjectPlotInspector({
                 },
               )}`}
             </Badge>
+            {plot.draftCount > 0 ? (
+              <Badge size="sm" variant="outline">
+                {gt`${plural(
+                  { count: plot.draftCount },
+                  {
+                    one: part`${{ count: plot.draftCount }} draft`,
+                    other: part`${{ count: plot.draftCount }} drafts`,
+                  },
+                )}`}
+              </Badge>
+            ) : null}
             {plot.attentionCount + plot.failedCount + plot.limitedCount > 0 ? (
               <Badge size="sm" variant="warning">
                 {plot.attentionCount + plot.failedCount + plot.limitedCount} <T>needs you</T>
@@ -1536,7 +1987,9 @@ function ProjectPlotInspector({
             ) : null}
           </div>
           <h2 className="truncate text-sm font-semibold text-foreground">{plot.label}</h2>
-          <p className="truncate text-xs text-muted-foreground">{plot.workspaceRoot}</p>
+          <p className="truncate font-mono text-2xs text-muted-foreground">
+            {displayWorkspaceRoot}
+          </p>
         </div>
         <Button size="icon-xs" variant="ghost" aria-label={gt`Close inspector`} onClick={onClose}>
           <XIcon />
@@ -1544,7 +1997,7 @@ function ProjectPlotInspector({
       </div>
 
       {previewThreads.length > 0 ? (
-        <div className="flex flex-col gap-1 border-y border-border/50 py-2">
+        <div className="flex flex-col gap-1 border-t border-border/50 pt-2">
           {previewThreads.map(({ thread, stage }) => (
             <Button
               key={thread.id}
@@ -1561,6 +2014,41 @@ function ProjectPlotInspector({
           ))}
         </div>
       ) : null}
+
+      {/* Project parity strip: Copy path, Open in Editor, Pin/Unpin, Project settings */}
+      <div className="flex flex-wrap items-center gap-1 border-y border-border/50 py-1.5">
+        <Button size="xs" variant="ghost" onClick={handleCopyPath}>
+          <CopyIcon />
+          <span>
+            <T>Copy path</T>
+          </span>
+        </Button>
+        {availableEditors.length > 0 ? (
+          <SharedTooltipTrigger
+            render={
+              <Button size="xs" variant="ghost" onClick={() => void handleOpenInEditor()}>
+                <Code2Icon />
+                <span>
+                  <T>Editor</T>
+                </span>
+              </Button>
+            }
+            label={openInEditorMenuLabel(preferredEditor, m)}
+          />
+        ) : null}
+        {canPin ? (
+          <Button size="xs" variant="ghost" onClick={() => toggleProjectGroupPin(pinGroup)}>
+            {plot.isPinned ? <PinOffIcon /> : <PinIcon />}
+            <span>{plot.isPinned ? <T>Unpin</T> : <T>Pin</T>}</span>
+          </Button>
+        ) : null}
+        <Button size="xs" variant="ghost" onClick={onOpenSettings}>
+          <SettingsIcon />
+          <span>
+            <T>Settings</T>
+          </span>
+        </Button>
+      </div>
 
       <div className="flex items-center gap-1.5">
         <Button size="sm" variant="default" className="flex-1" onClick={onZoomIn}>

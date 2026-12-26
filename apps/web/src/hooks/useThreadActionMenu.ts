@@ -114,6 +114,9 @@ export function useThreadActionMenu(input: {
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const threadPopoutWindowsEnabled = useClientSettings((s) => s.threadPopoutWindowsEnabled);
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
+    onCopy: () => {
+      toastManager.add({ type: "success", title: m(msg("Copied path")) });
+    },
     onError: (error) => failureToast(m(msg("Failed to copy path")), error, m),
   });
   const { copyToClipboard: copyBranchToClipboard } = useCopyToClipboard<{ branch: string }>({
@@ -122,9 +125,15 @@ export function useThreadActionMenu(input: {
       unavailableMessage: msg("Clipboard API is unavailable while copying branch name."),
       failureMessage: msg("Failed to copy branch name to the clipboard."),
     },
+    onCopy: () => {
+      toastManager.add({ type: "success", title: m(msg("Copied branch")) });
+    },
     onError: (error) => failureToast(m(msg("Failed to copy branch")), error, m),
   });
   const { copyToClipboard: copyThreadIdToClipboard } = useCopyToClipboard<{ threadId: ThreadId }>({
+    onCopy: () => {
+      toastManager.add({ type: "success", title: m(msg("Copied thread ID")) });
+    },
     onError: (error) => failureToast(m(msg("Failed to copy thread ID")), error, m),
   });
 

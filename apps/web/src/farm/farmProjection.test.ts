@@ -585,4 +585,224 @@ describe("farmProjection Phase 1 canonical 17-state model", () => {
       activeScratchView.plots.filter((p) => p.kind === "project").map((p) => p.projectId),
     ).toEqual([PROJ_A, scratchProject.id]);
   });
+
+  it("reads scoped localLastVisitedAtByThreadId keys on legacy servers while letting server lastVisitedAt win on modern servers", () => {
+    const projects = [makeProject(PROJ_A, "Alpha")];
+    const completedLegacy = makeThread("t-visited-legacy", PROJ_A, {
+      lastVisitedAt: undefined as unknown as string,
+      latestRun: {
+        runId: "r-done" as never,
+        status: "completed",
+        requestedAt: "2026-12-25T09:30:00.000Z",
+        startedAt: "2026-12-25T09:30:00.000Z",
+        completedAt: "2026-12-25T11:30:00.000Z",
+      } as never,
+    });
+    const completedServerRewound = makeThread("t-visited-modern", PROJ_A, {
+      lastVisitedAt: "2026-12-25T09:00:00.000Z",
+      latestRun: completedLegacy.latestRun,
+    });
+    const legacyKey = scopedThreadKey({ environmentId: ENV_LOCAL, threadId: completedLegacy.id });
+    const modernKey = scopedThreadKey({
+      environmentId: ENV_LOCAL,
+      threadId: completedServerRewound.id,
+    });
+
+    const visited = projectFarmManor({
+      projects,
+      threads: [completedLegacy, completedServerRewound],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      zoomedProjectKey: null,
+      showSettled: false,
+      localLastVisitedAtByThreadId: {
+        [legacyKey]: "2026-12-25T11:45:00.000Z",
+        [modernKey]: "2026-12-25T11:45:00.000Z",
+      },
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+
+    const legacyPlot = visited.plots.find(
+      (p) => p.kind === "thread" && p.threadId === completedLegacy.id,
+    );
+    const modernPlot = visited.plots.find(
+      (p) => p.kind === "thread" && p.threadId === completedServerRewound.id,
+    );
+    expect(legacyPlot?.stage).toBe("ready");
+    expect(modernPlot?.stage).toBe("ripe_unseen");
+    expect(visited.telemetry.ripeUnseenCount).toBe(1);
+  });
+
+  it("projects typed unsent drafts, respects showSnoozed/showSettled in Projects mode, and renders bare soil for empty projects", () => {
+    const projects = [makeProject(PROJ_A, "Alpha"), makeProject(PROJ_B, "Beta")];
+    const settled = makeThread("t-settled", PROJ_A, { settledOverride: "settled", settledAt: NOW });
+    const snoozed = makeThread("t-snoozed", PROJ_A, {
+      snoozedAt: "2026-12-25T11:00:00.000Z",
+      snoozedUntil: "2026-12-25T16:00:00.000Z",
+    });
+
+    const projectViewHidden = projectFarmManor({
+      projects,
+      threads: [settled, snoozed],
+      draftThreads: [
+        {
+          draftId: "draft-1",
+          environmentId: ENV_LOCAL,
+          projectId: PROJ_B,
+          promptPreview: "Refactor payment webhook retries",
+          attachmentCount: 1,
+          branch: "feat/webhooks",
+          createdAt: NOW,
+        },
+      ],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "projects",
+      zoomedProjectKey: null,
+      showSnoozed: false,
+      showSettled: false,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+
+    const projA = projectViewHidden.plots.find(
+      (p) => p.kind === "project" && p.projectId === PROJ_A,
+    );
+    const projB = projectViewHidden.plots.find(
+      (p) => p.kind === "project" && p.projectId === PROJ_B,
+    );
+    expect(projA?.kind === "project" && projA.threadCount).toBe(0);
+    expect(projA?.bedSprite).toBe("bed_tilled_dry");
+    expect(projA?.cropSprite).toBeNull();
+    expect(projB?.kind === "project" && projB.draftCount).toBe(1);
+    expect(projB?.hasUnsentDraft).toBe(true);
+
+    const projectViewShown = projectFarmManor({
+      projects,
+      threads: [settled, snoozed],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "projects",
+      zoomedProjectKey: null,
+      showSnoozed: true,
+      showSettled: true,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+    const projAShown = projectViewShown.plots.find(
+      (p) => p.kind === "project" && p.projectId === PROJ_A,
+    );
+    expect(projAShown?.kind === "project" && projAShown.threadCount).toBe(2);
+
+    const threadViewWithDraft = projectFarmManor({
+      projects,
+      threads: [],
+      draftThreads: [
+        {
+          draftId: "draft-1",
+          environmentId: ENV_LOCAL,
+          projectId: PROJ_B,
+          promptPreview: "Refactor payment webhook retries",
+          attachmentCount: 1,
+          branch: "feat/webhooks",
+          createdAt: NOW,
+        },
+      ],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      zoomedProjectKey: null,
+      showSettled: false,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+    const draftPlot = threadViewWithDraft.plots.find((p) => p.kind === "draft");
+    expect(draftPlot?.kind).toBe("draft");
+    expect(draftPlot?.label).toBe("Refactor payment webhook retries");
+  });
+
+  it("supports sortMode (project & recent), in-Manor filters, and working/ready jump lists", () => {
+    const projects = [makeProject(PROJ_A, "Alpha"), makeProject(PROJ_B, "Beta")];
+    const tBetaWorking = makeThread("t-beta-work", PROJ_B, {
+      title: "Build search indexer",
+      updatedAt: "2026-12-25T11:50:00.000Z",
+      runtime: {
+        status: "running",
+        activeRunId: "r-w" as never,
+        providerInstanceId: "claude-default" as never,
+        providerName: "Claude",
+        lastError: null,
+        updatedAt: NOW,
+      },
+    });
+    const tAlphaReady = makeThread("t-alpha-ready", PROJ_A, {
+      title: "Polish manor footer",
+      updatedAt: "2026-12-25T11:59:00.000Z",
+      lastVisitedAt: "2026-12-25T09:00:00.000Z",
+      latestRun: {
+        runId: "r-ok" as never,
+        status: "completed",
+        requestedAt: "2026-12-25T11:00:00.000Z",
+        startedAt: "2026-12-25T11:00:00.000Z",
+        completedAt: "2026-12-25T11:59:00.000Z",
+      } as never,
+    });
+
+    const byProject = projectFarmManor({
+      projects,
+      threads: [tBetaWorking, tAlphaReady],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      sortMode: "project",
+      zoomedProjectKey: null,
+      showSettled: false,
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+    expect(byProject.plots.filter((p) => p.kind === "thread").map((p) => p.threadId)).toEqual([
+      tAlphaReady.id,
+      tBetaWorking.id,
+    ]);
+    expect(byProject.workingPlotKeys).toHaveLength(1);
+    expect(byProject.readyPlotKeys).toHaveLength(1);
+
+    const byRecent = projectFarmManor({
+      projects,
+      threads: [tBetaWorking, tAlphaReady],
+      environments: [],
+      environmentFilter: "all",
+      granularity: "threads",
+      sortMode: "recent",
+      zoomedProjectKey: null,
+      showSettled: false,
+      searchQuery: "indexer",
+      now: NOW,
+      pullRequestsSupported: true,
+      workflowsEnabled: true,
+      hasMcpFailures: false,
+    });
+    expect(byRecent.plots.filter((p) => p.kind === "thread").map((p) => p.threadId)).toEqual([
+      tAlphaReady.id,
+      tBetaWorking.id,
+    ]);
+    expect(byRecent.matchedPlotKeys?.size).toBe(1);
+    expect(
+      byRecent.matchedPlotKeys?.has(
+        scopedThreadKey({ environmentId: ENV_LOCAL, threadId: tBetaWorking.id }),
+      ),
+    ).toBe(true);
+  });
 });

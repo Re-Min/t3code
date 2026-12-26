@@ -17,6 +17,7 @@ import {
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectIconColor } from "@t3tools/contracts/project";
+import { deriveProjectIdentity } from "../projectIdentity";
 import type { EnvironmentPresentation } from "../state/environments";
 import type { FarmBuildingBadgeTone, FarmBuildingSignals } from "./farmBuildingTelemetry";
 import {
@@ -31,6 +32,18 @@ import {
 } from "./farmSceneMeta";
 
 export type FarmGranularity = "auto" | "projects" | "threads";
+export type FarmSortMode = "urgency" | "project" | "recent";
+export type FarmStatusFilter = "all" | "needs_you" | "working" | "ready" | "pinned" | "draft";
+
+export interface FarmDraftThreadInput {
+  readonly draftId: string;
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId | null;
+  readonly promptPreview: string;
+  readonly attachmentCount: number;
+  readonly branch: string | null;
+  readonly createdAt: string;
+}
 
 /**
  * Canonical 17-state plot model built directly on T3's official 13-state
@@ -89,6 +102,8 @@ export interface FarmPlotBase {
   readonly isSnoozed: boolean;
   readonly snoozedUntil: string | null;
   readonly hasUnsentDraft: boolean;
+  readonly projectColor: ProjectIconColor | null;
+  readonly projectMonogram: string | null;
   readonly groupName: string | null;
   readonly groupColor: ProjectIconColor | null;
   readonly hasPullRequest: boolean;
@@ -138,6 +153,7 @@ export interface FarmProjectPlot extends FarmPlotBase {
   readonly ripeUnseenCount: number;
   readonly snoozedCount: number;
   readonly settledCount: number;
+  readonly draftCount: number;
   readonly project: EnvironmentProject;
   readonly threads: ReadonlyArray<{
     readonly thread: EnvironmentThreadShell;
@@ -145,12 +161,23 @@ export interface FarmProjectPlot extends FarmPlotBase {
   }>;
 }
 
+export interface FarmDraftPlot extends FarmPlotBase {
+  readonly kind: "draft";
+  readonly draftId: string;
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId | null;
+  readonly projectTitle: string;
+  readonly branch: string | null;
+  readonly promptPreview: string;
+  readonly attachmentCount: number;
+}
+
 export interface FarmEmptyPlot extends FarmPlotBase {
   readonly kind: "empty";
   readonly projectId: ProjectId | null;
 }
 
-export type FarmPlotItem = FarmThreadPlot | FarmProjectPlot | FarmEmptyPlot;
+export type FarmPlotItem = FarmThreadPlot | FarmProjectPlot | FarmDraftPlot | FarmEmptyPlot;
 
 export interface FarmBuildingTelemetry {
   readonly id: FarmBuildingId;
@@ -212,18 +239,26 @@ export interface FarmManorProjection {
   readonly helpers: ReadonlyArray<FarmHelperActor>;
   readonly telemetry: FarmManorTelemetry;
   readonly attentionPlotKeys: ReadonlyArray<string>;
+  readonly workingPlotKeys: ReadonlyArray<string>;
+  readonly readyPlotKeys: ReadonlyArray<string>;
+  readonly matchedPlotKeys: ReadonlySet<string> | null;
   readonly firstAttentionPlotKey: string | null;
 }
 
 export interface ProjectFarmManorInput {
   readonly projects: ReadonlyArray<EnvironmentProject>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly draftThreads?: ReadonlyArray<FarmDraftThreadInput>;
   readonly environments: ReadonlyArray<EnvironmentPresentation>;
   readonly environmentFilter: EnvironmentId | "all";
   readonly granularity: FarmGranularity;
+  readonly sortMode?: FarmSortMode;
   readonly zoomedProjectKey: string | null;
   readonly showSettled: boolean;
   readonly showSnoozed?: boolean;
+  readonly searchQuery?: string;
+  readonly projectFilterKey?: string | null;
+  readonly statusFilter?: FarmStatusFilter;
   readonly delegatedUnderParent?: ReadonlySet<string>;
   readonly unsentDraftKeys?: ReadonlySet<string>;
   readonly localServerCountByThreadKey?: ReadonlyMap<string, number>;
@@ -541,6 +576,22 @@ function selectPlotSprites(input: {
   }
 }
 
+function resolveProjectVisualIdentity(project: EnvironmentProject | undefined): {
+  readonly color: ProjectIconColor | null;
+  readonly monogram: string | null;
+} {
+  if (!project) return { color: null, monogram: null };
+  const derived = deriveProjectIdentity(project.title);
+  const icon = project.projectIcon;
+  if (icon?.kind === "monogram") {
+    return { color: icon.color ?? derived.color, monogram: icon.text || derived.monogram };
+  }
+  if (icon?.kind === "lucide") {
+    return { color: icon.color ?? derived.color, monogram: derived.monogram };
+  }
+  return { color: derived.color, monogram: derived.monogram };
+}
+
 function comparePlotUrgency(
   a: {
     readonly stage: FarmPlotStage;
@@ -632,9 +683,13 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
   let workflowThreadCount = 0;
 
   const classifiedThreads = listedThreads.map((thread) => {
+    const tKey = scopedThreadKey({
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+    });
     const classified = classifyThreadPlotState(thread, {
       now,
-      localLastVisitedAt: localLastVisited?.[thread.id] ?? null,
+      localLastVisitedAt: localLastVisited?.[tKey] ?? localLastVisited?.[thread.id] ?? null,
     });
     pullRequestCount += classified.pullRequestCount;
     if (thread.workflowRun !== null) workflowThreadCount += 1;
@@ -700,6 +755,18 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
     return true;
   });
 
+  const visibleDrafts = (input.draftThreads ?? []).filter((draft) => {
+    if (input.environmentFilter !== "all" && draft.environmentId !== input.environmentFilter) {
+      return false;
+    }
+    if (zoomedProject !== null) {
+      return (
+        draft.environmentId === zoomedProject.environmentId && draft.projectId === zoomedProject.id
+      );
+    }
+    return true;
+  });
+
   const resolvedMode: "projects" | "threads" =
     zoomedProject !== null
       ? "threads"
@@ -707,15 +774,39 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         ? "projects"
         : input.granularity === "threads"
           ? "threads"
-          : visibleThreads.length <= 28 && filteredProjects.length <= 8
+          : visibleThreads.length + visibleDrafts.length <= 28 && filteredProjects.length <= 8
             ? "threads"
             : "projects";
 
+  const sortMode: FarmSortMode = input.sortMode ?? "urgency";
   const plots: FarmPlotItem[] = [];
 
   if (resolvedMode === "threads") {
-    const urgencySorted = [...visibleThreads].sort((a, b) =>
-      comparePlotUrgency(
+    const sortedThreads = [...visibleThreads].sort((a, b) => {
+      if (sortMode === "recent") {
+        const cmp = (b.thread.updatedAt ?? "").localeCompare(a.thread.updatedAt ?? "");
+        return cmp !== 0 ? cmp : a.thread.id.localeCompare(b.thread.id);
+      }
+      if (sortMode === "project") {
+        const pA = projectByKey.get(
+          scopedProjectKey({
+            environmentId: a.thread.environmentId,
+            projectId: a.thread.projectId,
+          }),
+        );
+        const pB = projectByKey.get(
+          scopedProjectKey({
+            environmentId: b.thread.environmentId,
+            projectId: b.thread.projectId,
+          }),
+        );
+        const pinA = pA?.pinnedAt != null ? 0 : 1;
+        const pinB = pB?.pinnedAt != null ? 0 : 1;
+        if (pinA !== pinB) return pinA - pinB;
+        const titleCmp = (pA?.title ?? "").localeCompare(pB?.title ?? "");
+        if (titleCmp !== 0) return titleCmp;
+      }
+      return comparePlotUrgency(
         {
           stage: a.classified.stage,
           isPinned: a.thread.pinnedAt !== null,
@@ -728,10 +819,10 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
           updatedAt: b.thread.updatedAt,
           key: b.thread.id,
         },
-      ),
-    );
-    // Keep threads sharing a ThreadGroup contiguous right inside the courtyard grid.
-    const ordered = adjacentGroupMembers(urgencySorted);
+      );
+    });
+    // Keep threads sharing a ThreadGroup contiguous right inside the courtyard grid in urgency mode.
+    const ordered = sortMode === "urgency" ? adjacentGroupMembers(sortedThreads) : sortedThreads;
 
     ordered.forEach((entry, index) => {
       const { thread, classified } = entry;
@@ -740,6 +831,7 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         projectId: thread.projectId,
       });
       const project = projectByKey.get(pKey);
+      const identity = resolveProjectVisualIdentity(project);
       const tKey = scopedThreadKey({
         environmentId: thread.environmentId,
         threadId: thread.id,
@@ -776,6 +868,8 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         isSnoozed: classified.isSnoozed,
         snoozedUntil: thread.snoozedUntil,
         hasUnsentDraft: unsentDraftKeys.has(tKey),
+        projectColor: identity.color,
+        projectMonogram: identity.monogram,
         groupName: thread.group?.name ?? null,
         groupColor: resolveGroupColor(thread),
         hasPullRequest: classified.pullRequestCount > 0,
@@ -802,9 +896,67 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         thread,
       });
     });
+
+    // Project typed unsent new-thread drafts so Sidebar and Manor stay in full parity.
+    visibleDrafts.forEach((draft) => {
+      const slotIndex = plots.length;
+      const pKey =
+        draft.projectId !== null
+          ? scopedProjectKey({ environmentId: draft.environmentId, projectId: draft.projectId })
+          : null;
+      const project = pKey ? projectByKey.get(pKey) : undefined;
+      const identity = resolveProjectVisualIdentity(project);
+      plots.push({
+        kind: "draft",
+        key: `draft:${draft.draftId}`,
+        draftId: draft.draftId,
+        slotIndex,
+        anchor: resolvePlotSlotAnchor(slotIndex),
+        label: draft.promptPreview || project?.title || "",
+        subtitle: project?.title ?? "",
+        environmentId: draft.environmentId,
+        environmentLabel: envLabelById.get(draft.environmentId) ?? null,
+        projectId: draft.projectId,
+        projectTitle: project?.title ?? "",
+        branch: draft.branch,
+        promptPreview: draft.promptPreview,
+        attachmentCount: draft.attachmentCount,
+        stage: "sprout",
+        bedSprite: "bed_tilled_wet",
+        cropSprite: "crop_sprout",
+        isWorktree: false,
+        isPinned: false,
+        isSnoozed: false,
+        snoozedUntil: null,
+        hasUnsentDraft: true,
+        projectColor: identity.color,
+        projectMonogram: identity.monogram,
+        groupName: null,
+        groupColor: null,
+        hasPullRequest: false,
+        pullRequestCount: 0,
+        prHealth: null,
+        isWatchingPr: false,
+        isSubagentRequest: false,
+        isUserOnlyRequest: false,
+        isStopRequested: false,
+        pendingGuestMessageCount: 0,
+        usageLimitResetAt: null,
+        isAutoResumingLimit: false,
+        runningSubagentCount: 0,
+        localServerCount: 0,
+        runningTerminalCount: 0,
+        linkedIssueCount: 0,
+        isHostPressureCulprit: false,
+        hasActiveHandoff: false,
+        workingStartedAt: null,
+        updatedAt: draft.createdAt,
+      });
+    });
   } else {
-    const threadsByProject = new Map<string, Array<(typeof classifiedThreads)[number]>>();
-    for (const entry of classifiedThreads) {
+    // Respect Show Snoozed / Show Settled toggles in Projects mode just like Threads mode.
+    const threadsByProject = new Map<string, Array<(typeof visibleThreads)[number]>>();
+    for (const entry of visibleThreads) {
       const pKey = scopedProjectKey({
         environmentId: entry.thread.environmentId,
         projectId: entry.thread.projectId,
@@ -813,6 +965,15 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       if (list) list.push(entry);
       else threadsByProject.set(pKey, [entry]);
     }
+    const draftsByProject = new Map<string, number>();
+    for (const draft of visibleDrafts) {
+      if (draft.projectId === null) continue;
+      const pKey = scopedProjectKey({
+        environmentId: draft.environmentId,
+        projectId: draft.projectId,
+      });
+      draftsByProject.set(pKey, (draftsByProject.get(pKey) ?? 0) + 1);
+    }
 
     const visibleProjects = filteredProjects.filter((project) => {
       if (!project.isScratch) return true;
@@ -820,7 +981,7 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         environmentId: project.environmentId,
         projectId: project.id,
       });
-      return (threadsByProject.get(pKey)?.length ?? 0) > 0;
+      return (threadsByProject.get(pKey)?.length ?? 0) > 0 || (draftsByProject.get(pKey) ?? 0) > 0;
     });
 
     const projectEntries = visibleProjects.map((project) => {
@@ -829,6 +990,8 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         projectId: project.id,
       });
       const rawThreads = threadsByProject.get(pKey) ?? [];
+      const draftCount = draftsByProject.get(pKey) ?? 0;
+      const identity = resolveProjectVisualIdentity(project);
       const sortedThreads = [...rawThreads].sort((a, b) =>
         comparePlotUrgency(
           {
@@ -863,7 +1026,7 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       let hasActiveHandoff = false;
       let hasWorktree = false;
       let hasPinned = project.pinnedAt != null;
-      let hasDraft = false;
+      let hasDraft = draftCount > 0;
       let isWatchingPr = false;
       let isSubagentRequest = false;
       let isUserOnlyRequest = false;
@@ -941,17 +1104,23 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       }
 
       const stage: FarmPlotStage = sortedThreads[0]?.classified.stage ?? "sprout";
-      const { bedSprite, cropSprite } = selectPlotSprites({
+      const isEmptyRepo = sortedThreads.length === 0 && draftCount === 0;
+      const baseSprites = selectPlotSprites({
         seed: project.id,
         stage,
         isWorktree: hasWorktree,
         isPinned: hasPinned,
       });
+      // Distinct bare tilled soil for 0-thread projects so empty repos stand apart visually.
+      const bedSprite = isEmptyRepo && !hasPinned ? "bed_tilled_dry" : baseSprites.bedSprite;
+      const cropSprite = isEmptyRepo ? null : baseSprites.cropSprite;
 
       return {
         pKey,
         project,
+        identity,
         sortedThreads,
+        draftCount,
         stage,
         bedSprite,
         cropSprite,
@@ -983,12 +1152,20 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       };
     });
 
-    projectEntries.sort((a, b) =>
-      comparePlotUrgency(
+    projectEntries.sort((a, b) => {
+      if (sortMode === "project") {
+        const pinDiff = (a.hasPinned ? 0 : 1) - (b.hasPinned ? 0 : 1);
+        return pinDiff !== 0 ? pinDiff : a.project.title.localeCompare(b.project.title);
+      }
+      if (sortMode === "recent") {
+        const cmp = (b.latestUpdatedAt ?? "").localeCompare(a.latestUpdatedAt ?? "");
+        return cmp !== 0 ? cmp : a.project.title.localeCompare(b.project.title);
+      }
+      return comparePlotUrgency(
         { stage: a.stage, isPinned: a.hasPinned, updatedAt: a.latestUpdatedAt, key: a.pKey },
         { stage: b.stage, isPinned: b.hasPinned, updatedAt: b.latestUpdatedAt, key: b.pKey },
-      ),
-    );
+      );
+    });
 
     projectEntries.forEach((entry, index) => {
       plots.push({
@@ -1010,6 +1187,8 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         isSnoozed: entry.stage === "snoozed",
         snoozedUntil: null,
         hasUnsentDraft: entry.hasDraft,
+        projectColor: entry.identity.color,
+        projectMonogram: entry.identity.monogram,
         groupName: null,
         groupColor: null,
         hasPullRequest: entry.pPrCount > 0,
@@ -1037,6 +1216,7 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
         ripeUnseenCount: entry.pRipeUnseen,
         snoozedCount: entry.pSnoozed,
         settledCount: entry.pSettled,
+        draftCount: entry.draftCount,
         updatedAt: entry.latestUpdatedAt,
         project: entry.project,
         threads: entry.sortedThreads.map((item) => ({
@@ -1068,6 +1248,8 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       isSnoozed: false,
       snoozedUntil: null,
       hasUnsentDraft: false,
+      projectColor: null,
+      projectMonogram: null,
       groupName: null,
       groupColor: null,
       hasPullRequest: false,
@@ -1094,6 +1276,64 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
   const attentionPlotKeys = plots
     .filter((plot) => plot.kind !== "empty" && isPlotNeedsYouStage(plot.stage))
     .map((plot) => plot.key);
+  const workingPlotKeys = plots
+    .filter((plot) => plot.kind !== "empty" && isPlotActiveWorkStage(plot.stage))
+    .map((plot) => plot.key);
+  const readyPlotKeys = plots
+    .filter(
+      (plot) =>
+        plot.kind !== "empty" &&
+        (plot.stage === "ripe_unseen" || plot.stage === "woke" || plot.stage === "ready"),
+    )
+    .map((plot) => plot.key);
+
+  const normalizedQuery = (input.searchQuery ?? "").trim().toLocaleLowerCase("en-US");
+  const statusFilter: FarmStatusFilter = input.statusFilter ?? "all";
+  const projectFilterKey = input.projectFilterKey ?? null;
+  const hasActiveFilter =
+    normalizedQuery.length > 0 || statusFilter !== "all" || projectFilterKey !== null;
+
+  let matchedPlotKeys: ReadonlySet<string> | null = null;
+  if (hasActiveFilter) {
+    const matched = new Set<string>();
+    for (const plot of plots) {
+      if (plot.kind === "empty") continue;
+      if (projectFilterKey !== null) {
+        const plotProjectKey =
+          plot.projectId !== null && plot.environmentId !== null
+            ? scopedProjectKey({ environmentId: plot.environmentId, projectId: plot.projectId })
+            : null;
+        if (plotProjectKey !== projectFilterKey) continue;
+      }
+      if (statusFilter === "needs_you" && !isPlotNeedsYouStage(plot.stage)) continue;
+      if (statusFilter === "working" && !isPlotActiveWorkStage(plot.stage)) continue;
+      if (
+        statusFilter === "ready" &&
+        plot.stage !== "ripe_unseen" &&
+        plot.stage !== "woke" &&
+        plot.stage !== "ready"
+      ) {
+        continue;
+      }
+      if (statusFilter === "pinned" && !plot.isPinned) continue;
+      if (statusFilter === "draft" && !plot.hasUnsentDraft && plot.kind !== "draft") continue;
+      if (normalizedQuery.length > 0) {
+        const haystack = [
+          plot.label,
+          plot.subtitle,
+          plot.kind === "thread" ? (plot.branch ?? "") : "",
+          plot.kind === "thread" ? (plot.modelLabel ?? "") : "",
+          plot.groupName ?? "",
+          plot.projectMonogram ?? "",
+        ]
+          .join(" ")
+          .toLocaleLowerCase("en-US");
+        if (!haystack.includes(normalizedQuery)) continue;
+      }
+      matched.add(plot.key);
+    }
+    matchedPlotKeys = matched;
+  }
 
   // Assign CC0 helpers 1:1 with real execution state (tending, preparing, waiting_user, subagents, watching).
   const helpers: FarmHelperActor[] = [];
@@ -1238,6 +1478,9 @@ export function projectFarmManor(input: ProjectFarmManorInput): FarmManorProject
       totalEnvironments: input.environments.length,
     },
     attentionPlotKeys,
+    workingPlotKeys,
+    readyPlotKeys,
+    matchedPlotKeys,
     firstAttentionPlotKey: attentionPlotKeys[0] ?? null,
   };
 }

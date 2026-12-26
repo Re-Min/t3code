@@ -65,12 +65,22 @@ interface FarmCanvas25DProps {
   readonly selectedPlotKey: string | null;
   readonly activeBuildingId?: FarmBuildingId | null;
   readonly multiSelectedKeys?: ReadonlySet<string>;
+  readonly matchedPlotKeys?: ReadonlySet<string> | null;
   readonly transitions?: ReadonlyArray<FarmTransitionEffect>;
   readonly selectedPreparingStages?: number | null;
   readonly hoveredBuildingId: FarmBuildingId | null;
   readonly buildingLabels: Readonly<Record<FarmBuildingId, string>>;
   readonly emptyPlotLabel: string;
   readonly broadcastMode: boolean;
+  readonly isDarkMode?: boolean;
+  readonly showLabels?: boolean;
+  readonly touchSelectMode?: boolean;
+  readonly topSignboardFloorY?: number;
+  readonly initialCamera?: {
+    readonly cx: number;
+    readonly cy: number;
+    readonly zoom: number;
+  } | null;
   readonly paused?: boolean;
   readonly nowIso: string;
   readonly cameraHandleRef: React.MutableRefObject<FarmCameraHandle | null>;
@@ -87,6 +97,11 @@ interface FarmCanvas25DProps {
   readonly onSelectBuilding: (buildingId: FarmBuildingId) => void;
   readonly onHoverBuilding: (buildingId: FarmBuildingId | null) => void;
   readonly onCameraChange?: (snapshot: FarmCameraSnapshot) => void;
+  readonly onCameraStateChange?: (camera: {
+    readonly cx: number;
+    readonly cy: number;
+    readonly zoom: number;
+  }) => void;
 }
 
 // Mirrors `hooks/useBroadcastMode.ts` sensitive pattern so Canvas 2D labels never leak
@@ -447,7 +462,7 @@ function computePatrolPosition(
   };
 }
 
-/** Draws corner pixel markers (pin, PR health, draft, group peg, dev-server lantern) on a bed. */
+/** Draws corner pixel markers (project color stake, pin, PR health, draft, group peg, dev-server lantern). */
 function drawPlotGroundMarkers(
   ctx: CanvasRenderingContext2D,
   plot: FarmPlotItem,
@@ -457,9 +472,23 @@ function drawPlotGroundMarkers(
   const ux = Math.round(plot.anchor.u);
   const uy = Math.round(plot.anchor.v);
 
+  // Project color pennant stake on front-left rim for instant project identity at 1.0x zoom
+  if (plot.projectColor !== null) {
+    const fx = ux - 16;
+    const fy = uy - 1;
+    ctx.fillStyle = "#241d22";
+    ctx.fillRect(fx, fy - 5, 2, 8);
+    ctx.fillStyle = "#6e4e34";
+    ctx.fillRect(fx, fy - 1, 1, 4);
+    ctx.fillStyle = "#241d22";
+    ctx.fillRect(fx + 1, fy - 6, 6, 5);
+    ctx.fillStyle = GROUP_COLOR_HEX[plot.projectColor];
+    ctx.fillRect(fx + 2, fy - 5, 4, 3);
+  }
+
   if (plot.isPinned) {
-    const px = ux - 14;
-    const py = uy - 9;
+    const px = ux - 13;
+    const py = uy - 10;
     ctx.fillStyle = "#241d22";
     ctx.fillRect(px, py, 4, 5);
     ctx.fillStyle = "#e0b85c";
@@ -478,8 +507,8 @@ function drawPlotGroundMarkers(
   }
 
   if (plot.localServerCount > 0) {
-    const lx = ux - 14;
-    const ly = uy + 1;
+    const lx = ux - 11;
+    const ly = uy + 2;
     const glow = 0.55 + 0.35 * Math.sin(timeSec * 2.6 + plot.slotIndex);
     ctx.fillStyle = `rgba(246, 212, 110, ${(0.28 * glow).toFixed(3)})`;
     ctx.fillRect(lx - 1, ly - 1, 5, 5);
@@ -491,15 +520,17 @@ function drawPlotGroundMarkers(
     ctx.fillRect(lx + 1, ly + 3, 1, 1);
   }
 
-  if (plot.hasUnsentDraft) {
-    const px = ux + 10;
-    const py = uy + 1;
+  if (plot.hasUnsentDraft || plot.kind === "draft") {
+    const px = ux + 9;
+    const py = uy;
     ctx.fillStyle = "#241d22";
-    ctx.fillRect(px, py, 5, 5);
-    ctx.fillStyle = "#f2ebd8";
-    ctx.fillRect(px + 1, py + 1, 3, 3);
+    ctx.fillRect(px, py, 7, 6);
+    ctx.fillStyle = "#f6eed8";
+    ctx.fillRect(px + 1, py + 1, 5, 4);
+    ctx.fillStyle = "#c97d32";
+    ctx.fillRect(px + 2, py + 2, 3, 1);
     ctx.fillStyle = "#8a7860";
-    ctx.fillRect(px + 1, py + 2, 2, 1);
+    ctx.fillRect(px + 2, py + 4, 2, 1);
   }
 
   if (plot.groupColor !== null) {
@@ -680,12 +711,18 @@ export function FarmCanvas25D({
   selectedPlotKey,
   activeBuildingId,
   multiSelectedKeys,
+  matchedPlotKeys,
   transitions,
   selectedPreparingStages,
   hoveredBuildingId,
   buildingLabels,
   emptyPlotLabel,
   broadcastMode,
+  isDarkMode = false,
+  showLabels = false,
+  touchSelectMode = false,
+  topSignboardFloorY = 66,
+  initialCamera = null,
   paused = false,
   nowIso,
   cameraHandleRef,
@@ -695,6 +732,7 @@ export function FarmCanvas25D({
   onSelectBuilding,
   onHoverBuilding,
   onCameraChange,
+  onCameraStateChange,
 }: FarmCanvas25DProps) {
   const gt = useGT();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -726,6 +764,7 @@ export function FarmCanvas25D({
     selectedPlotKey,
     activeBuildingId,
     multiSelectedKeys,
+    matchedPlotKeys,
     transitions,
     selectedPreparingStages,
     hoveredBuildingId,
@@ -733,6 +772,11 @@ export function FarmCanvas25D({
     beaconLabels,
     emptyPlotLabel,
     broadcastMode,
+    isDarkMode,
+    showLabels,
+    touchSelectMode,
+    topSignboardFloorY,
+    initialCamera,
     paused,
     nowIso,
     onSelectPlot,
@@ -741,6 +785,7 @@ export function FarmCanvas25D({
     onSelectBuilding,
     onHoverBuilding,
     onCameraChange,
+    onCameraStateChange,
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps imperative requestAnimationFrame canvas loop synced with latest props
   useEffect(() => {
@@ -755,6 +800,7 @@ export function FarmCanvas25D({
       selectedPlotKey,
       activeBuildingId,
       multiSelectedKeys,
+      matchedPlotKeys,
       transitions,
       selectedPreparingStages,
       hoveredBuildingId,
@@ -762,6 +808,11 @@ export function FarmCanvas25D({
       beaconLabels,
       emptyPlotLabel,
       broadcastMode,
+      isDarkMode,
+      showLabels,
+      touchSelectMode,
+      topSignboardFloorY,
+      initialCamera,
       paused,
       nowIso,
       onSelectPlot,
@@ -770,6 +821,7 @@ export function FarmCanvas25D({
       onSelectBuilding,
       onHoverBuilding,
       onCameraChange,
+      onCameraStateChange,
     };
     scheduleFrameRef.current?.();
   });
@@ -885,6 +937,7 @@ export function FarmCanvas25D({
       const maxY = Math.max(FARM_LOGICAL_HEIGHT / 2, FARM_LOGICAL_HEIGHT - halfVisH + padY);
       camera.targetCx = Math.min(maxX, Math.max(minX, camera.targetCx));
       camera.targetCy = Math.min(maxY, Math.max(minY, camera.targetCy));
+      scheduleFrame();
     };
 
     const fitAll = () => {
@@ -920,12 +973,13 @@ export function FarmCanvas25D({
       canvas.height = Math.round(nextH * dpr);
       if (!camera.initialized) {
         camera.initialized = true;
-        camera.cx = FARM_LOGICAL_WIDTH / 2;
-        camera.cy = FARM_LOGICAL_HEIGHT / 2;
+        const saved = propsRef.current.initialCamera;
+        camera.cx = saved ? saved.cx : FARM_LOGICAL_WIDTH / 2;
+        camera.cy = saved ? saved.cy : FARM_LOGICAL_HEIGHT / 2;
+        camera.zoom = saved ? saved.zoom : 1.0;
         camera.targetCx = camera.cx;
         camera.targetCy = camera.cy;
-        camera.zoom = 1.0;
-        camera.targetZoom = 1.0;
+        camera.targetZoom = camera.zoom;
       }
       clampCamera();
     };
@@ -989,21 +1043,78 @@ export function FarmCanvas25D({
     };
 
     const isMac = isMacPlatform(navigator.platform);
+    const activeTouches = new Map<number, { x: number; y: number }>();
+    let pinchLastDist = 0;
+    let pinchLastMidX = 0;
+    let pinchLastMidY = 0;
+    let pinchActive = false;
+
+    const resetDoubleClick = () => {
+      pointer.lastClickPlotKey = null;
+      pointer.lastClickTime = 0;
+    };
 
     const cancelDrag = (pointerId?: number) => {
-      if (!pointer.dragging) return;
+      if (pointerId !== undefined) {
+        activeTouches.delete(pointerId);
+        if (activeTouches.size < 2) {
+          pinchActive = false;
+          pinchLastDist = 0;
+        }
+      } else {
+        activeTouches.clear();
+        pinchActive = false;
+        pinchLastDist = 0;
+      }
+      if (!pointer.dragging) {
+        scheduleFrame();
+        return;
+      }
       pointer.dragging = false;
       pointer.moved = false;
+      resetDoubleClick();
       if (pointerId !== undefined && canvas.hasPointerCapture(pointerId)) {
         canvas.releasePointerCapture(pointerId);
       }
       canvas.style.cursor = "grab";
+      scheduleFrame();
     };
 
     const handlePointerDown = (event: PointerEvent) => {
+      if (event.pointerType === "touch") {
+        activeTouches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        pointer.hoveredPlotKey = null;
+        if (pointer.hoveredBuilding !== null) {
+          pointer.hoveredBuilding = null;
+          propsRef.current.onHoverBuilding(null);
+        }
+        if (activeTouches.size === 2) {
+          try {
+            canvas.setPointerCapture(event.pointerId);
+          } catch {}
+          const [a, b] = [...activeTouches.values()];
+          if (a && b) {
+            pinchActive = true;
+            pinchLastDist = Math.hypot(b.x - a.x, b.y - a.y);
+            pinchLastMidX = (a.x + b.x) / 2;
+            pinchLastMidY = (a.y + b.y) / 2;
+            pointer.dragging = false;
+            pointer.moved = true;
+            resetDoubleClick();
+            scheduleFrame();
+            return;
+          }
+        }
+      }
       // On macOS, Ctrl+LeftClick triggers contextmenu rather than drag or multi-select.
       if (event.button !== 0 || (isMac && event.ctrlKey)) return;
-      canvas.setPointerCapture(event.pointerId);
+      // Prevent Shift+Click range selection from highlighting browser text across the HUD.
+      if (event.shiftKey || event.metaKey || event.ctrlKey) {
+        event.preventDefault();
+      }
+      try {
+        canvas.setPointerCapture(event.pointerId);
+      } catch {}
       pointer.dragging = true;
       pointer.moved = false;
       pointer.downX = event.clientX;
@@ -1013,8 +1124,40 @@ export function FarmCanvas25D({
     };
 
     const handlePointerMove = (event: PointerEvent) => {
+      if (event.pointerType === "touch" && activeTouches.has(event.pointerId)) {
+        activeTouches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (pinchActive && activeTouches.size === 2) {
+          const [a, b] = [...activeTouches.values()];
+          if (a && b) {
+            const dist = Math.hypot(b.x - a.x, b.y - a.y);
+            const midX = (a.x + b.x) / 2;
+            const midY = (a.y + b.y) / 2;
+            if (pinchLastDist > 8 && dist > 8) {
+              const { sx, sy } = screenPointFromClient(midX, midY);
+              const prevScale = camera.baseScale * camera.targetZoom;
+              const beforeU = camera.targetCx + (sx - camera.width / 2) / prevScale;
+              const beforeV = camera.targetCy + (sy - camera.height / 2) / prevScale;
+              camera.targetZoom = Math.min(
+                3.8,
+                Math.max(0.88, camera.targetZoom * (dist / pinchLastDist)),
+              );
+              const nextScale = camera.baseScale * camera.targetZoom;
+              camera.targetCx =
+                beforeU - (sx - camera.width / 2) / nextScale - (midX - pinchLastMidX) / nextScale;
+              camera.targetCy =
+                beforeV - (sy - camera.height / 2) / nextScale - (midY - pinchLastMidY) / nextScale;
+              clampCamera();
+            }
+            pinchLastDist = dist;
+            pinchLastMidX = midX;
+            pinchLastMidY = midY;
+          }
+          return;
+        }
+      }
+
       if (pointer.dragging) {
-        if (event.buttons === 0) {
+        if (event.pointerType !== "touch" && event.buttons === 0) {
           cancelDrag(event.pointerId);
           return;
         }
@@ -1035,18 +1178,39 @@ export function FarmCanvas25D({
         return;
       }
 
+      // Never leave sticky hover rings/nameplates behind on touch screens.
+      if (event.pointerType === "touch") return;
+
       const hit = hitTestClient(event.clientX, event.clientY);
       const nextPlotKey = hit?.kind === "plot" ? hit.plot.key : null;
       const nextBuilding = hit?.kind === "building" ? hit.building.id : null;
+      const hoverChanged =
+        pointer.hoveredPlotKey !== nextPlotKey || pointer.hoveredBuilding !== nextBuilding;
       pointer.hoveredPlotKey = nextPlotKey;
       if (pointer.hoveredBuilding !== nextBuilding) {
         pointer.hoveredBuilding = nextBuilding;
         propsRef.current.onHoverBuilding(nextBuilding);
       }
       canvas.style.cursor = hit ? "pointer" : "grab";
+      if (hoverChanged) scheduleFrame();
     };
 
     const handlePointerUp = (event: PointerEvent) => {
+      if (event.pointerType === "touch") {
+        activeTouches.delete(event.pointerId);
+        pointer.hoveredPlotKey = null;
+        if (pointer.hoveredBuilding !== null) {
+          pointer.hoveredBuilding = null;
+          propsRef.current.onHoverBuilding(null);
+        }
+        if (pinchActive) {
+          if (activeTouches.size === 0) {
+            pinchActive = false;
+            pinchLastDist = 0;
+          }
+          return;
+        }
+      }
       if (!pointer.dragging) return;
       const wasMoved = pointer.moved;
       pointer.dragging = false;
@@ -1055,17 +1219,23 @@ export function FarmCanvas25D({
         canvas.releasePointerCapture(event.pointerId);
       }
       const hit = hitTestClient(event.clientX, event.clientY);
-      canvas.style.cursor = hit ? "pointer" : "grab";
-      if (wasMoved) return;
+      canvas.style.cursor = event.pointerType === "touch" ? "grab" : hit ? "pointer" : "grab";
+      if (wasMoved) {
+        resetDoubleClick();
+        return;
+      }
       if (!hit) {
+        resetDoubleClick();
         propsRef.current.onSelectPlot(null);
         return;
       }
       if (hit.kind === "building") {
+        resetDoubleClick();
         propsRef.current.onSelectBuilding(hit.building.id);
         return;
       }
-      const toggleModifier = isMac ? event.metaKey : event.ctrlKey || event.metaKey;
+      const touchMulti = propsRef.current.touchSelectMode === true && hit.plot.kind === "thread";
+      const toggleModifier = touchMulti || (isMac ? event.metaKey : event.ctrlKey || event.metaKey);
       const hasMultiModifier = toggleModifier || event.shiftKey;
       const now = performance.now();
       const isDouble =
@@ -1075,6 +1245,7 @@ export function FarmCanvas25D({
       pointer.lastClickPlotKey = hit.plot.key;
       pointer.lastClickTime = now;
       if (isDouble || (!hasMultiModifier && hit.plot.kind === "empty")) {
+        resetDoubleClick();
         propsRef.current.onActivatePlot(hit.plot);
       } else {
         propsRef.current.onSelectPlot(hit.plot, {
@@ -1097,6 +1268,7 @@ export function FarmCanvas25D({
       const hit = hitTestClient(event.clientX, event.clientY);
       if (hit?.kind !== "plot" || hit.plot.kind === "empty") return;
       event.preventDefault();
+      resetDoubleClick();
       if (!propsRef.current.multiSelectedKeys?.has(hit.plot.key)) {
         propsRef.current.onSelectPlot(hit.plot);
       }
@@ -1106,11 +1278,11 @@ export function FarmCanvas25D({
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
       const { sx, sy } = screenPointFromClient(event.clientX, event.clientY);
-      // Anchor against target camera state so rapid wheel ticks never drift off-cursor.
+      // Anchor against target camera state with exact reciprocal zoom steps so rapid ticks never drift.
       const prevTargetScale = camera.baseScale * camera.targetZoom;
       const beforeU = camera.targetCx + (sx - camera.width / 2) / prevTargetScale;
       const beforeV = camera.targetCy + (sy - camera.height / 2) / prevTargetScale;
-      const factor = event.deltaY < 0 ? 1.12 : 0.89;
+      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
       camera.targetZoom = Math.min(3.8, Math.max(0.88, camera.targetZoom * factor));
       const nextScale = camera.baseScale * camera.targetZoom;
       camera.targetCx = beforeU - (sx - camera.width / 2) / nextScale;
@@ -1138,9 +1310,14 @@ export function FarmCanvas25D({
       camera.cy = Math.abs(dCy) < 0.01 ? camera.targetCy : camera.cy + dCy * 0.18;
       camera.zoom = Math.abs(dZoom) < 0.0005 ? camera.targetZoom : camera.zoom + dZoom * 0.18;
 
+      const cameraAnimating =
+        Math.abs(camera.targetCx - camera.cx) >= 0.01 ||
+        Math.abs(camera.targetCy - camera.cy) >= 0.01 ||
+        Math.abs(camera.targetZoom - camera.zoom) >= 0.0005;
+
       const scale = camera.baseScale * camera.zoom;
 
-      if (current.onCameraChange && nowMs - lastCameraReport > 80) {
+      if (current.onCameraChange && (nowMs - lastCameraReport > 80 || !cameraAnimating)) {
         const viewWidth = camera.width / scale;
         const viewHeight = camera.height / scale;
         const nextSnapshot: FarmCameraSnapshot = {
@@ -1161,6 +1338,11 @@ export function FarmCanvas25D({
           lastCameraReport = nowMs;
           lastReportedCamera = nextSnapshot;
           current.onCameraChange(nextSnapshot);
+          current.onCameraStateChange?.({
+            cx: camera.targetCx,
+            cy: camera.targetCy,
+            zoom: camera.targetZoom,
+          });
         }
       }
 
@@ -1168,8 +1350,10 @@ export function FarmCanvas25D({
       ctx.setTransform(camera.dpr, 0, 0, camera.dpr, 0, 0);
       ctx.imageSmoothingEnabled = false;
 
-      // Seamless olive-sage meadow backdrop matching exact sampled Master_DP.png edge RGB (#7b813e)
-      ctx.fillStyle = "#7b813e";
+      const isNight = current.isDarkMode === true;
+      const edgeRgb = isNight ? "44, 52, 38" : "123, 129, 62";
+      // Seamless olive-sage meadow (Light) or deep evening pine meadow (Dark) backdrop
+      ctx.fillStyle = isNight ? "#2c3426" : "#7b813e";
       ctx.fillRect(0, 0, camera.width, camera.height);
 
       ctx.save();
@@ -1177,25 +1361,46 @@ export function FarmCanvas25D({
       ctx.scale(scale, scale);
       ctx.translate(-camera.cx, -camera.cy);
 
-      // 1. Studio nb3 V6.2 2:1 isometric master world
+      // 1. Studio nb3 V6.2 2:1 isometric master world with 4-edge seamless blending
       if (assets.master) {
         ctx.drawImage(assets.master, 0, 0, FARM_LOGICAL_WIDTH, FARM_LOGICAL_HEIGHT);
-        const topGrad = ctx.createLinearGradient(0, 0, 0, 18);
-        topGrad.addColorStop(0, "rgba(123, 129, 62, 0.92)");
-        topGrad.addColorStop(1, "rgba(123, 129, 62, 0)");
+        if (isNight) {
+          ctx.fillStyle = "rgba(14, 24, 38, 0.36)";
+          ctx.fillRect(0, 0, FARM_LOGICAL_WIDTH, FARM_LOGICAL_HEIGHT);
+        }
+        const topGrad = ctx.createLinearGradient(0, 0, 0, 20);
+        topGrad.addColorStop(0, `rgba(${edgeRgb}, 1)`);
+        topGrad.addColorStop(1, `rgba(${edgeRgb}, 0)`);
         ctx.fillStyle = topGrad;
-        ctx.fillRect(0, 0, FARM_LOGICAL_WIDTH, 18);
+        ctx.fillRect(0, 0, FARM_LOGICAL_WIDTH, 20);
 
         const botGrad = ctx.createLinearGradient(
           0,
-          FARM_LOGICAL_HEIGHT - 18,
+          FARM_LOGICAL_HEIGHT - 20,
           0,
           FARM_LOGICAL_HEIGHT,
         );
-        botGrad.addColorStop(0, "rgba(123, 129, 62, 0)");
-        botGrad.addColorStop(1, "rgba(123, 129, 62, 0.92)");
+        botGrad.addColorStop(0, `rgba(${edgeRgb}, 0)`);
+        botGrad.addColorStop(1, `rgba(${edgeRgb}, 1)`);
         ctx.fillStyle = botGrad;
-        ctx.fillRect(0, FARM_LOGICAL_HEIGHT - 18, FARM_LOGICAL_WIDTH, 18);
+        ctx.fillRect(0, FARM_LOGICAL_HEIGHT - 20, FARM_LOGICAL_WIDTH, 20);
+
+        const leftGrad = ctx.createLinearGradient(0, 0, 22, 0);
+        leftGrad.addColorStop(0, `rgba(${edgeRgb}, 1)`);
+        leftGrad.addColorStop(1, `rgba(${edgeRgb}, 0)`);
+        ctx.fillStyle = leftGrad;
+        ctx.fillRect(0, 0, 22, FARM_LOGICAL_HEIGHT);
+
+        const rightGrad = ctx.createLinearGradient(
+          FARM_LOGICAL_WIDTH - 22,
+          0,
+          FARM_LOGICAL_WIDTH,
+          0,
+        );
+        rightGrad.addColorStop(0, `rgba(${edgeRgb}, 0)`);
+        rightGrad.addColorStop(1, `rgba(${edgeRgb}, 1)`);
+        ctx.fillStyle = rightGrad;
+        ctx.fillRect(FARM_LOGICAL_WIDTH - 22, 0, 22, FARM_LOGICAL_HEIGHT);
       }
 
       // 2. Canal, spillway, and 4-tone Pier lighthouse VFX
@@ -1218,8 +1423,13 @@ export function FarmCanvas25D({
       for (const plot of current.plots) {
         const isHovered = plot.key === pointer.hoveredPlotKey;
         const isSelected = plot.key === current.selectedPlotKey;
+        const isMultiSelected = current.multiSelectedKeys?.has(plot.key) === true;
+        const isFilterDimmed =
+          current.matchedPlotKeys != null &&
+          plot.kind !== "empty" &&
+          !current.matchedPlotKeys.has(plot.key);
 
-        if (plot.kind !== "empty") {
+        if (plot.kind !== "empty" && !isFilterDimmed) {
           const vfxKind = resolvePlotVfxKind(plot.stage);
           if (vfxKind !== null) {
             vfxEmitters.push({
@@ -1240,7 +1450,41 @@ export function FarmCanvas25D({
           draw: () => {
             const bedImg = assets.beds[plot.bedSprite];
             const bedScale = 0.68;
-            const plotAlpha = plot.stage === "offline" ? 0.72 : 1;
+            const baseAlpha = plot.stage === "offline" ? 0.72 : 1;
+            const plotAlpha = isFilterDimmed ? 0.28 : baseAlpha;
+
+            // Draw selection/multi-selection base diamond UNDER tall sprites (greenhouses) so glass stays crisp.
+            if (isMultiSelected) {
+              drawIsoDiamondOutline(
+                ctx,
+                plot.anchor.u,
+                plot.anchor.v + 1,
+                23,
+                11.5,
+                "#9ec6e4",
+                "rgba(98, 156, 204, 0.28)",
+              );
+              drawIsoDiamondOutline(ctx, plot.anchor.u, plot.anchor.v + 1, 21, 10.5, "#fff9e8");
+            } else if (isSelected) {
+              drawIsoDiamondOutline(
+                ctx,
+                plot.anchor.u,
+                plot.anchor.v + 1,
+                22,
+                11,
+                "#fff9e8",
+                "rgba(255, 249, 232, 0.18)",
+              );
+            } else if (isHovered) {
+              drawIsoDiamondOutline(
+                ctx,
+                plot.anchor.u,
+                plot.anchor.v + 1,
+                21,
+                10.5,
+                "rgba(255, 249, 232, 0.85)",
+              );
+            }
 
             if (bedImg) {
               const bw = Math.round(bedImg.width * bedScale);
@@ -1300,7 +1544,10 @@ export function FarmCanvas25D({
               }
             }
 
+            ctx.save();
+            ctx.globalAlpha = plotAlpha;
             drawPlotGroundMarkers(ctx, plot, timeSec);
+            ctx.restore();
           },
         });
       }
@@ -1392,41 +1639,45 @@ export function FarmCanvas25D({
         item.draw();
       }
 
-      // 4. Unoccluded selection, multi-selection & hover diamond rings drawn above Y-sorted beds
+      // 4. Subtle front-edge selection brackets (keeps tall greenhouses clean while remaining readable)
       for (const plot of current.plots) {
         const isMultiSelected = current.multiSelectedKeys?.has(plot.key) === true;
         const isSelected = plot.key === current.selectedPlotKey;
-        const isHovered = plot.key === pointer.hoveredPlotKey;
-        if (isMultiSelected) {
-          drawIsoDiamondOutline(
-            ctx,
-            plot.anchor.u,
-            plot.anchor.v + 1,
-            22,
-            11,
-            "#9ec6e4",
-            "rgba(98, 156, 204, 0.24)",
-          );
-          drawIsoDiamondOutline(ctx, plot.anchor.u, plot.anchor.v + 1, 20, 10, "#fff9e8");
-        } else if (isSelected) {
-          drawIsoDiamondOutline(
-            ctx,
-            plot.anchor.u,
-            plot.anchor.v + 1,
-            21,
-            10.5,
-            "#fff9e8",
-            "rgba(255, 249, 232, 0.14)",
-          );
-        } else if (isHovered) {
-          drawIsoDiamondOutline(
-            ctx,
-            plot.anchor.u,
-            plot.anchor.v + 1,
-            20,
-            10,
-            "rgba(255, 249, 232, 0.85)",
-          );
+        if (!isMultiSelected && !isSelected) continue;
+        const x = Math.round(plot.anchor.u);
+        const y = Math.round(plot.anchor.v + 1);
+        ctx.strokeStyle = isMultiSelected ? "#9ec6e4" : "#fff9e8";
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(x - 21, y);
+        ctx.lineTo(x, y + 10.5);
+        ctx.lineTo(x + 21, y);
+        ctx.stroke();
+      }
+
+      // 4b. Dark Mode cozy evening atmosphere: warm amber window, lantern & greenhouse glows
+      if (isNight) {
+        const drawGlow = (gx: number, gy: number, r: number, color: string) => {
+          const grad = ctx.createRadialGradient(gx, gy, 1, gx, gy, r);
+          grad.addColorStop(0, color);
+          grad.addColorStop(1, "rgba(255, 196, 104, 0)");
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(gx, gy, r, 0, Math.PI * 2);
+          ctx.fill();
+        };
+        const pulse = 0.92 + 0.08 * Math.sin(timeSec * 2.1);
+        drawGlow(324, 68, 34 * pulse, "rgba(255, 206, 118, 0.24)");
+        drawGlow(428, 116, 36 * pulse, "rgba(255, 206, 118, 0.26)");
+        drawGlow(516, 160, 34 * pulse, "rgba(255, 198, 110, 0.26)");
+        drawGlow(96, 146, 28 * pulse, "rgba(154, 232, 210, 0.22)");
+        for (const plot of current.plots) {
+          if (plot.kind === "empty") continue;
+          if (plot.bedSprite === "bed_greenhouse" || plot.localServerCount > 0) {
+            drawGlow(plot.anchor.u, plot.anchor.v - 4, 22, "rgba(255, 214, 128, 0.24)");
+          } else if (plot.stage === "working" || plot.stage === "preparing") {
+            drawGlow(plot.anchor.u, plot.anchor.v - 2, 18, "rgba(130, 212, 232, 0.20)");
+          }
         }
       }
 
@@ -1446,7 +1697,7 @@ export function FarmCanvas25D({
 
       ctx.imageSmoothingEnabled = true;
 
-      // Whisper-soft morning vignette framing the manor gently into surrounding chrome
+      // Whisper-soft morning or twilight vignette framing the manor gently into surrounding chrome
       const edgeFade = ctx.createRadialGradient(
         camera.width / 2,
         camera.height / 2,
@@ -1455,12 +1706,13 @@ export function FarmCanvas25D({
         camera.height / 2,
         Math.max(camera.width, camera.height) * 0.72,
       );
-      edgeFade.addColorStop(0, "rgba(36, 29, 34, 0)");
-      edgeFade.addColorStop(1, "rgba(36, 29, 34, 0.14)");
+      edgeFade.addColorStop(0, "rgba(20, 24, 28, 0)");
+      edgeFade.addColorStop(1, isNight ? "rgba(12, 18, 22, 0.34)" : "rgba(36, 29, 34, 0.14)");
       ctx.fillStyle = edgeFade;
       ctx.fillRect(0, 0, camera.width, camera.height);
 
       // Diegetic stone & parchment hanging signboards anchored above the 4 Manor landmarks
+      const topFloor = current.topSignboardFloorY ?? 66;
       const nextSignboards: Array<{
         readonly building: FarmBuildingTelemetry;
         readonly rect: SignboardRect;
@@ -1479,13 +1731,14 @@ export function FarmCanvas25D({
         const isHovered =
           pointer.hoveredBuilding === building.id || current.hoveredBuildingId === building.id;
         const bodyPos = logicalToScreen(building.u, building.v, scale);
+        const bottomPos = logicalToScreen(building.u, building.v + building.hitBottom, scale);
         const pos = logicalToScreen(building.u, building.v + building.badgeOffsetY, scale);
-        // Keep signboards pinned just beneath the top HUD while the building itself stays onscreen.
+        // Stay visible whenever the building's body or ground floor remains onscreen.
         const bodyVisible =
-          bodyPos.sx > -24 &&
-          bodyPos.sx < camera.width + 24 &&
-          bodyPos.sy > 32 &&
-          bodyPos.sy < camera.height + 24;
+          bodyPos.sx > -28 &&
+          bodyPos.sx < camera.width + 28 &&
+          bottomPos.sy > 52 &&
+          bodyPos.sy < camera.height + 28;
         if (!bodyVisible) continue;
 
         const label = current.buildingLabels[building.id];
@@ -1496,7 +1749,7 @@ export function FarmCanvas25D({
           camera.width - measured.width / 2 - 10,
           Math.max(measured.width / 2 + 10, pos.sx),
         );
-        const clampedSy = Math.min(camera.height - 44, Math.max(58, pos.sy));
+        const clampedSy = Math.min(camera.height - 44, Math.max(topFloor, pos.sy));
         placedSignboards.push({
           building,
           sx: clampedSx,
@@ -1545,17 +1798,29 @@ export function FarmCanvas25D({
       }
       renderedBuildingSignboards = nextSignboards;
 
-      // Plot priority beacons & hover/selected/zoomed diegetic nameplates
+      // Seed collision list with building signboards so plot captions never stack over building plaques.
+      const drawnNameplates: SignboardRect[] = renderedBuildingSignboards.map((s) => s.rect);
+      const captionCandidates: Array<{
+        readonly plot: FarmPlotItem;
+        readonly sx: number;
+        readonly sy: number;
+        readonly text: string;
+        readonly active: boolean;
+        readonly compact: boolean;
+        readonly priority: number;
+      }> = [];
+
       for (const plot of current.plots) {
         const isSelected = plot.key === current.selectedPlotKey;
         const isHovered = plot.key === pointer.hoveredPlotKey;
+        const isFilterDimmed =
+          current.matchedPlotKeys != null &&
+          plot.kind !== "empty" &&
+          !current.matchedPlotKeys.has(plot.key);
         const topPos = logicalToScreen(plot.anchor.u, plot.anchor.v - 20, scale);
-        const beacon = resolvePlotOverheadBeacon(
-          plot,
-          timeSec,
-          current.nowIso,
-          current.beaconLabels,
-        );
+        const beacon = isFilterDimmed
+          ? null
+          : resolvePlotOverheadBeacon(plot, timeSec, current.nowIso, current.beaconLabels);
 
         if (beacon !== null) {
           drawManorSignboard(ctx, topPos.sx, topPos.sy - 3 + beacon.bob, beacon.text, {
@@ -1566,34 +1831,97 @@ export function FarmCanvas25D({
           });
         }
 
-        if (isHovered || isSelected || camera.zoom >= 1.9) {
-          const captionPos = logicalToScreen(plot.anchor.u, plot.anchor.v - 19, scale);
+        const wantCaption =
+          isHovered ||
+          isSelected ||
+          (!isFilterDimmed &&
+            plot.kind !== "empty" &&
+            (camera.zoom >= 1.9 || current.showLabels === true));
+        if (wantCaption) {
           let rawCaption =
             plot.kind === "empty"
               ? current.emptyPlotLabel
               : sanitizeCanvasText(plot.label, current.broadcastMode);
+          const compactMode =
+            !isHovered && !isSelected && current.showLabels === true && camera.zoom < 1.9;
           if (plot.kind !== "empty" && plot.stage === "snoozed" && plot.snoozedUntil) {
             const wake = snoozeWakeLabel(plot.snoozedUntil, { now: current.nowIso });
-            rawCaption = `${truncateLabel(rawCaption, 14)} · ${wake}`;
+            rawCaption = `${truncateLabel(rawCaption, compactMode ? 10 : 14)} · ${wake}`;
           } else {
-            rawCaption = truncateLabel(rawCaption, 20);
+            rawCaption = truncateLabel(rawCaption, compactMode ? 13 : 20);
           }
-          drawManorSignboard(
-            ctx,
-            captionPos.sx,
-            captionPos.sy - (beacon !== null ? 22 : 3),
-            rawCaption,
-            {
-              tone: "timber",
-              active: isSelected || isHovered,
-              pointer: true,
-            },
-          );
+          // Anchor directly from topPos.sy with 31px vertical clearance when a beacon is present (0 overlap).
+          const sy = topPos.sy - (beacon !== null ? 31 : 3);
+          const priority = isHovered ? 0 : isSelected ? 1 : beacon !== null ? 2 : 3;
+          captionCandidates.push({
+            plot,
+            sx: topPos.sx,
+            sy,
+            text: rawCaption,
+            active: isSelected || isHovered,
+            compact: compactMode,
+            priority,
+          });
         }
       }
 
+      captionCandidates.sort(
+        (a, b) => a.priority - b.priority || a.plot.slotIndex - b.plot.slotIndex,
+      );
+      for (const cand of captionCandidates) {
+        if (cand.sy < topFloor - 6 || cand.sy > camera.height - 32) {
+          if (!cand.active) continue;
+        }
+        let drawSy = cand.active
+          ? Math.max(topFloor + 2, Math.min(camera.height - 28, cand.sy))
+          : cand.sy;
+        const measured = measureManorSignboard(ctx, cand.sx, drawSy, cand.text, {
+          compact: cand.compact,
+        });
+        const overlapsRect = (r: SignboardRect) =>
+          measured.x < r.x + r.width + 4 &&
+          measured.x + measured.width + 4 > r.x &&
+          measured.y < r.y + r.height + 3 &&
+          measured.y + measured.height + 3 > r.y;
+
+        if (cand.active) {
+          // If an active nameplate overlaps a clamped building signboard above it, nudge cleanly below it.
+          const blockingSignboard = renderedBuildingSignboards.find((s) => overlapsRect(s.rect));
+          if (blockingSignboard) {
+            drawSy = Math.min(
+              camera.height - 28,
+              blockingSignboard.rect.y + blockingSignboard.rect.height + measured.height + 4,
+            );
+          }
+        } else if (drawnNameplates.some(overlapsRect)) {
+          continue;
+        }
+        const rect = drawManorSignboard(ctx, cand.sx, drawSy, cand.text, {
+          tone: "timber",
+          active: cand.active,
+          compact: cand.compact,
+          pointer: true,
+        });
+        drawnNameplates.push(rect);
+      }
+
       ctx.restore();
-      if (!current.paused) {
+
+      const hasActiveVfx =
+        current.activeWorkCount > 0 ||
+        (current.watermillActivity ?? 0) > 0 ||
+        (current.transitions?.length ?? 0) > 0 ||
+        vfxEmitters.length > 0 ||
+        current.lighthouseTone === "amber" ||
+        current.lighthouseTone === "coral" ||
+        current.chimneyTone === "elevated" ||
+        current.chimneyTone === "severe";
+      const hasPointerActivity =
+        pointer.dragging ||
+        pinchActive ||
+        pointer.hoveredPlotKey !== null ||
+        pointer.hoveredBuilding !== null;
+      if (!current.paused && (cameraAnimating || hasActiveVfx || hasPointerActivity)) {
         scheduleFrame();
       }
     };

@@ -755,10 +755,19 @@ function OpenCommandPaletteDialog(props: {
     projectRef: ScopedProjectRef,
     project: EnvironmentProject | null,
     projectOpen: ReturnType<typeof captureProjectOpen>,
+    fallbackTitle?: string,
   ): Promise<void> => {
     if (!projectOpen.isCurrent()) return;
     if (project !== null && (await moveDraftToAddedProject(project, projectOpen.pathname))) return;
     if (router.latestLocation.pathname === projectOpen.pathname) {
+      if (projectOpen.pathname === "/farm") {
+        const addedTitle = project?.title ?? fallbackTitle;
+        toastManager.add({
+          type: "success",
+          title: addedTitle ? gt`Added ${{ project: addedTitle }}` : gt`Added project to manor`,
+        });
+        return;
+      }
       await openProjectNewThread(projectRef);
     }
   };
@@ -775,7 +784,7 @@ function OpenCommandPaletteDialog(props: {
             ...created,
             environmentId: projectRef.environmentId,
           });
-    await openSyncedProject(projectRef, project, projectOpen);
+    await openSyncedProject(projectRef, project, projectOpen, created.title);
   };
   const createNewProject = useNewProject();
   const cloneLookupGeneration = useRef(0);
@@ -2475,6 +2484,14 @@ function OpenCommandPaletteDialog(props: {
         );
       }
       if (await moveDraftToAddedProject(existing, router.latestLocation.pathname)) {
+        closeProjectView();
+        return;
+      }
+      if (router.latestLocation.pathname === "/farm") {
+        toastManager.add({
+          type: "info",
+          title: gt`${{ project: existing.title }} is already in the manor`,
+        });
         closeProjectView();
         return;
       }

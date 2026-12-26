@@ -8,6 +8,8 @@ interface FarmMinimapProps {
   readonly plots: ReadonlyArray<FarmPlotItem>;
   readonly buildings: ReadonlyArray<FarmBuildingTelemetry>;
   readonly selectedPlotKey: string | null;
+  readonly matchedPlotKeys?: ReadonlySet<string> | null;
+  readonly isDarkMode?: boolean;
   readonly camera: FarmCameraSnapshot | null;
   readonly onPanTo: (u: number, v: number) => void;
 }
@@ -19,6 +21,8 @@ export function FarmMinimap({
   plots,
   buildings,
   selectedPlotKey,
+  matchedPlotKeys,
+  isDarkMode = false,
   camera,
   onPanTo,
 }: FarmMinimapProps) {
@@ -46,11 +50,11 @@ export function FarmMinimap({
     const sy = MINIMAP_H / FARM_LOGICAL_HEIGHT;
 
     ctx.clearRect(0, 0, MINIMAP_W, MINIMAP_H);
-    ctx.fillStyle = "#6e773e";
+    ctx.fillStyle = isDarkMode ? "#2c3526" : "#6e773e";
     ctx.fillRect(0, 0, MINIMAP_W, MINIMAP_H);
 
     // Canal strip
-    ctx.strokeStyle = "#316e7e";
+    ctx.strokeStyle = isDarkMode ? "#1c4b59" : "#316e7e";
     ctx.lineWidth = 6;
     ctx.beginPath();
     ctx.moveTo(410 * sx, 0);
@@ -58,7 +62,7 @@ export function FarmMinimap({
     ctx.stroke();
 
     // Courtyard limestone border
-    ctx.strokeStyle = "#d4d0c2";
+    ctx.strokeStyle = isDarkMode ? "#7f8678" : "#d4d0c2";
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(300 * sx, 118 * sy);
@@ -80,6 +84,9 @@ export function FarmMinimap({
       if (plot.kind === "empty") continue;
       const px = Math.round(plot.anchor.u * sx);
       const py = Math.round(plot.anchor.v * sy);
+      const dimmed = matchedPlotKeys != null && !matchedPlotKeys.has(plot.key);
+      ctx.save();
+      if (dimmed) ctx.globalAlpha = 0.3;
       ctx.fillStyle =
         plot.stage === "approval" ||
         plot.stage === "action" ||
@@ -97,13 +104,16 @@ export function FarmMinimap({
                   ? "#e4c254"
                   : plot.stage === "snoozed" || plot.stage === "settled" || plot.stage === "offline"
                     ? "#949a8e"
-                    : "#dcd6be";
+                    : plot.kind === "draft"
+                      ? "#f0d494"
+                      : "#ebe5cf";
       ctx.fillRect(px - 2, py - 1, 4, 3);
       if (plot.key === selectedPlotKey) {
         ctx.strokeStyle = "#fffaf0";
         ctx.lineWidth = 1;
         ctx.strokeRect(px - 3, py - 2, 6, 5);
       }
+      ctx.restore();
     }
 
     if (camera) {
@@ -132,7 +142,7 @@ export function FarmMinimap({
     ctx.fillText("N", MINIMAP_W - 8, 10.5);
     ctx.fillStyle = "#f8f4e6";
     ctx.fillText("N", MINIMAP_W - 9, 9.5);
-  }, [plots, buildings, selectedPlotKey, camera]);
+  }, [plots, buildings, selectedPlotKey, matchedPlotKeys, isDarkMode, camera]);
 
   const panFromClient = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -160,7 +170,9 @@ export function FarmMinimap({
         className="block aspect-video w-40 cursor-crosshair rounded-xs"
         onPointerDown={(event) => {
           draggingRef.current = true;
-          event.currentTarget.setPointerCapture(event.pointerId);
+          try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+          } catch {}
           panFromClient(event.clientX, event.clientY);
         }}
         onPointerMove={(event) => {

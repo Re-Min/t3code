@@ -6,14 +6,22 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  deriveLogicalProjectKeyFromSettings,
+  derivePhysicalProjectKey,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
+import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import { useNavigate } from "@tanstack/react-router";
 import { T, msg, part, plural, useGT, useMessages } from "gt-react";
 import {
   AlertCircleIcon,
   ArchiveIcon,
   ArrowLeftIcon,
+  CheckSquareIcon,
   ClockIcon,
   FolderPlusIcon,
   MapIcon,
@@ -22,12 +30,16 @@ import {
   PlusIcon,
   RotateCwIcon,
   SearchIcon,
+  SlidersHorizontalIcon,
   SmartphoneIcon,
   SproutIcon,
+  TagIcon,
   Undo2Icon,
+  XIcon,
   ZoomInIcon,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { isCommandPaletteOpen, openCommandPalette } from "~/commandPaletteBus";
 import {
   ConnectionStatusDot,
@@ -38,23 +50,39 @@ import { useSnoozeWakeClock } from "~/components/Sidebar.logic";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { SidebarInset } from "~/components/ui/sidebar";
+import { SidebarInset, useSidebar } from "~/components/ui/sidebar";
+import { toastManager } from "~/components/ui/toast";
 import { useWorkflowEnvironmentIds } from "~/components/workflows/useWorkflowEnvironmentIds";
-import { useUnsentDraftKeys } from "~/composerDraftStore";
+import {
+  composerDraftHasUserContent,
+  DraftId,
+  useComposerDraftStore,
+  useUnsentDraftKeys,
+} from "~/composerDraftStore";
 import {
   threadUndoLabel,
   undoLatestThreadAction,
   useThreadUndoNotice,
 } from "~/hooks/showThreadUndoNotice";
 import { useBroadcastModeEnabled } from "~/hooks/useBroadcastMode";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useNowMinute } from "~/hooks/useNowMinute";
+import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
+import { useClientSettings } from "~/hooks/useSettings";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { setTheme } from "~/hooks/useTheme";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
+import { discardComposerDraft } from "~/lib/discardComposerDraft";
 import { cn } from "~/lib/utils";
+import { readLocalApi } from "~/localApi";
+import { buildPhysicalToLogicalProjectKeyMap } from "~/sidebarProjectGrouping";
 import { useDelegatedUnderParent, useProjects, useVisibleThreadShells } from "~/state/entities";
-import { useEnvironments, usePullRequestsSupported } from "~/state/environments";
+import {
+  useEnvironments,
+  usePrimaryEnvironmentId,
+  usePullRequestsSupported,
+} from "~/state/environments";
 import { hasMcpFailuresAtom } from "~/state/presentation";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -73,13 +101,17 @@ import { FarmMinimap } from "./FarmMinimap";
 import { FarmPlotInspector } from "./FarmPlotInspector";
 import {
   projectFarmManor,
-  type FarmGranularity,
+  type FarmDraftThreadInput,
   type FarmManorProjection,
   type FarmPlotItem,
+  type FarmProjectPlot,
+  type FarmSortMode,
+  type FarmStatusFilter,
   type FarmThreadPlot,
 } from "./farmProjection";
 import type { FarmBuildingId } from "./farmSceneMeta";
 import { detectFarmTransitions, type FarmTransitionEffect } from "./farmTransitions";
+import { useFarmViewStore } from "./farmViewStore";
 
 const UNDO_SUMMARY = {
   Settled: ({ count }: { count: number }) =>
@@ -95,19 +127,58 @@ const UNDO_SUMMARY = {
 };
 
 const MOBILE_PORTRAIT_QUERY = "(max-width: 639px) and (orientation: portrait)";
+const SHORT_LANDSCAPE_QUERY = "(max-width: 959px) and (max-height: 500px)";
+const COARSE_POINTER_QUERY = "(pointer: coarse)";
 
-function subscribeMobilePortrait(callback: () => void): () => void {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return () => {};
-  }
-  const mql = window.matchMedia(MOBILE_PORTRAIT_QUERY);
-  mql.addEventListener("change", callback);
-  return () => mql.removeEventListener("change", callback);
+function subscribeMediaQuery(query: string): (callback: () => void) => () => void {
+  return (callback: () => void) => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return () => {};
+    }
+    const mql = window.matchMedia(query);
+    mql.addEventListener("change", callback);
+    return () => mql.removeEventListener("change", callback);
+  };
 }
 
-function getMobilePortraitSnapshot(): boolean {
+function getMediaQuerySnapshot(query: string): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia(MOBILE_PORTRAIT_QUERY).matches;
+  return window.matchMedia(query).matches;
+}
+
+const subscribeMobilePortrait = subscribeMediaQuery(MOBILE_PORTRAIT_QUERY);
+const subscribeShortLandscape = subscribeMediaQuery(SHORT_LANDSCAPE_QUERY);
+const subscribeCoarsePointer = subscribeMediaQuery(COARSE_POINTER_QUERY);
+
+function subscribeDarkMode(callback: () => void): () => void {
+  if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
+    return () => {};
+  }
+  const observer = new MutationObserver(callback);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  return () => observer.disconnect();
+}
+
+function getDarkModeSnapshot(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.documentElement.classList.contains("dark");
+}
+
+function hasVisibleOverlay(): boolean {
+  if (typeof document === "undefined") return false;
+  const overlays = document.querySelectorAll<HTMLElement>(
+    '[role="alertdialog"], [role="dialog"], [role="menu"], [data-context-menu="true"]',
+  );
+  for (const el of overlays) {
+    if (el.hasAttribute("hidden") || el.closest('[data-slot="toast-viewport"]')) continue;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+      continue;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return true;
+  }
+  return false;
 }
 
 function parseUtcMinuteIso(iso: string): number {
@@ -115,25 +186,18 @@ function parseUtcMinuteIso(iso: string): number {
   return Date.parse(normalized);
 }
 
-function FarmUndoBar({ hasInspector }: { readonly hasInspector: boolean }) {
+function FarmUndoBar({ isCoarsePointer }: { readonly isCoarsePointer: boolean }) {
   const notice = useThreadUndoNotice((state) => state.notice);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const m = useMessages();
   if (!notice) return null;
   return (
-    <div
-      className={cn(
-        "pointer-events-none absolute bottom-3 left-36 z-20 flex justify-center px-2 transition-all",
-        hasInspector ? "right-3 lg:right-92" : "right-3",
-      )}
-    >
-      <div className="pointer-events-auto farm-plaque flex items-center gap-2 rounded-md px-2.5 py-1 text-xs text-foreground">
-        <span>{m(UNDO_SUMMARY[notice.action]({ count: notice.count }))}</span>
-        <Button size="xs" variant="secondary" onClick={undoLatestThreadAction}>
-          <Undo2Icon />
-          <span>{threadUndoLabel(keybindings, m)}</span>
-        </Button>
-      </div>
+    <div className="pointer-events-auto farm-plaque flex w-fit items-center gap-2 rounded-md px-2.5 py-1 text-xs text-foreground">
+      <span>{m(UNDO_SUMMARY[notice.action]({ count: notice.count }))}</span>
+      <Button size="xs" variant="secondary" onClick={undoLatestThreadAction}>
+        <Undo2Icon />
+        <span>{isCoarsePointer ? <T>Undo</T> : threadUndoLabel(keybindings, m)}</span>
+      </Button>
     </div>
   );
 }
@@ -172,12 +236,22 @@ function FarmContextMenuBridge({
 export function FarmManorPage({ background = false }: { readonly background?: boolean } = {}) {
   const gt = useGT();
   const navigate = useNavigate();
+  const sidebar = useSidebar();
   const projects = useProjects();
   const threads = useVisibleThreadShells();
   const delegatedUnderParent = useDelegatedUnderParent();
   const unsentDraftKeys = useUnsentDraftKeys();
+  const { draftThreadsByThreadKey, draftsByThreadKey } = useComposerDraftStore(
+    useShallow((state) => ({
+      draftThreadsByThreadKey: state.draftThreadsByThreadKey,
+      draftsByThreadKey: state.draftsByThreadKey,
+    })),
+  );
   const localLastVisitedAtByThreadId = useUiStateStore((s) => s.threadLastVisitedAtById);
   const { environments } = useEnvironments();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const { canPinProjectGroup, toggleProjectGroupPin } = useProjectPin();
   const pullRequestsSupported = usePullRequestsSupported();
   const workflowEnvironmentIds = useWorkflowEnvironmentIds();
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
@@ -185,15 +259,97 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
   const nowMinuteIso = useNowMinute();
   const snoozeWakeClock = useSnoozeWakeClock(threads);
   const handleNewThread = useNewThreadHandler();
+  const undoNotice = useThreadUndoNotice((state) => state.notice);
+
   const isMobilePortrait = useSyncExternalStore(
     subscribeMobilePortrait,
-    getMobilePortraitSnapshot,
+    () => getMediaQuerySnapshot(MOBILE_PORTRAIT_QUERY),
     () => false,
   );
+  const isShortLandscape = useSyncExternalStore(
+    subscribeShortLandscape,
+    () => getMediaQuerySnapshot(SHORT_LANDSCAPE_QUERY),
+    () => false,
+  );
+  const isCoarsePointer = useSyncExternalStore(
+    subscribeCoarsePointer,
+    () => getMediaQuerySnapshot(COARSE_POINTER_QUERY),
+    () => false,
+  );
+  const isDarkMode = useSyncExternalStore(subscribeDarkMode, getDarkModeSnapshot, () => false);
+
   const selectedThreadKeys = useThreadSelectionStore((s) => s.selectedThreadKeys);
   const toggleThreadSelection = useThreadSelectionStore((s) => s.toggleThread);
   const rangeSelectTo = useThreadSelectionStore((s) => s.rangeSelectTo);
   const clearThreadSelection = useThreadSelectionStore((s) => s.clearSelection);
+
+  const {
+    environmentFilter,
+    granularity,
+    sortMode,
+    zoomedProjectKey,
+    showSnoozed,
+    showSettled,
+    showLabels,
+    touchSelectMode,
+    filterBarOpen,
+    searchQuery,
+    statusFilter,
+    projectFilterKey,
+    minimapPreference,
+    selectedPlotKey,
+    camera: savedCamera,
+    setEnvironmentFilter,
+    setGranularity,
+    setSortMode,
+    setZoomedProjectKey,
+    setShowSnoozed,
+    setShowSettled,
+    setShowLabels,
+    setTouchSelectMode,
+    setFilterBarOpen,
+    setSearchQuery,
+    setStatusFilter,
+    setProjectFilterKey,
+    clearFilters,
+    setMinimapPreference,
+    setSelectedPlotKey,
+    setCamera: setSavedCamera,
+  } = useFarmViewStore(
+    useShallow((s) => ({
+      environmentFilter: s.environmentFilter,
+      granularity: s.granularity,
+      sortMode: s.sortMode,
+      zoomedProjectKey: s.zoomedProjectKey,
+      showSnoozed: s.showSnoozed,
+      showSettled: s.showSettled,
+      showLabels: s.showLabels,
+      touchSelectMode: s.touchSelectMode,
+      filterBarOpen: s.filterBarOpen,
+      searchQuery: s.searchQuery,
+      statusFilter: s.statusFilter,
+      projectFilterKey: s.projectFilterKey,
+      minimapPreference: s.minimapPreference,
+      selectedPlotKey: s.selectedPlotKey,
+      camera: s.camera,
+      setEnvironmentFilter: s.setEnvironmentFilter,
+      setGranularity: s.setGranularity,
+      setSortMode: s.setSortMode,
+      setZoomedProjectKey: s.setZoomedProjectKey,
+      setShowSnoozed: s.setShowSnoozed,
+      setShowSettled: s.setShowSettled,
+      setShowLabels: s.setShowLabels,
+      setTouchSelectMode: s.setTouchSelectMode,
+      setFilterBarOpen: s.setFilterBarOpen,
+      setSearchQuery: s.setSearchQuery,
+      setStatusFilter: s.setStatusFilter,
+      setProjectFilterKey: s.setProjectFilterKey,
+      clearFilters: s.clearFilters,
+      setMinimapPreference: s.setMinimapPreference,
+      setSelectedPlotKey: s.setSelectedPlotKey,
+      setCamera: s.setCamera,
+    })),
+  );
 
   const connectedEnvironmentIds = environments
     .filter((env) => env.connection.phase === "connected")
@@ -202,16 +358,9 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
   const runningTerminalCountByThreadKey =
     useFarmRunningTerminalCountsByThreadKey(connectedEnvironmentIds);
 
-  const [environmentFilter, setEnvironmentFilter] = useState<EnvironmentId | "all">("all");
-  const [granularity, setGranularity] = useState<FarmGranularity>("auto");
-  const [zoomedProjectKey, setZoomedProjectKey] = useState<string | null>(null);
-  const [showSnoozed, setShowSnoozed] = useState(false);
-  const [showSettled, setShowSettled] = useState(false);
-  const [selectedPlotKey, setSelectedPlotKey] = useState<string | null>(null);
   const [activeBuildingId, setActiveBuildingId] = useState<FarmBuildingId | null>(null);
   const [selectedPreparingStages, setSelectedPreparingStages] = useState<number | null>(null);
   const [hoveredBuildingId, setHoveredBuildingId] = useState<FarmBuildingId | null>(null);
-  const [minimapPreference, setMinimapPreference] = useState<boolean | null>(null);
   const [cameraSnapshot, setCameraSnapshot] = useState<FarmCameraSnapshot | null>(null);
   const [transitions, setTransitions] = useState<ReadonlyArray<FarmTransitionEffect>>([]);
   const [renameRequest, setRenameRequest] = useState<{
@@ -225,7 +374,11 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
   } | null>(null);
 
   const cameraHandleRef = useRef<FarmCameraHandle | null>(null);
+  const filterInputRef = useRef<HTMLInputElement | null>(null);
   const attentionCursorRef = useRef<number>(-1);
+  const workingCursorRef = useRef<number>(-1);
+  const readyCursorRef = useRef<number>(-1);
+  const didAutoCollapseShortLandscapeRef = useRef(false);
   const prevProjectionRef = useRef<{
     readonly scopeKey: string;
     readonly projection: FarmManorProjection;
@@ -241,15 +394,51 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     pullRequestsSupported,
   });
 
+  // Collect typed unsent draft sessions so they project onto the courtyard alongside real threads.
+  const draftThreads: FarmDraftThreadInput[] = [];
+  for (const [draftKey, session] of Object.entries(draftThreadsByThreadKey)) {
+    if (session.promotedTo != null) continue;
+    const composer = draftsByThreadKey[draftKey];
+    if (!composer || !composerDraftHasUserContent(composer)) continue;
+    const promptPreview =
+      assistantCitationsToPlainText(
+        composerFileLinksToPlainText(
+          replaceComposerContextReferences(composer.prompt, (occurrence) => occurrence.label),
+        ),
+      )
+        .trim()
+        .split("\n", 1)[0] ?? "";
+    const attachmentCount =
+      Math.max(composer.images.length, composer.persistedAttachments.length) +
+      composer.files.length +
+      composer.terminalContexts.length +
+      composer.previewAnnotations.length +
+      composer.reviewComments.length;
+    draftThreads.push({
+      draftId: draftKey,
+      environmentId: session.environmentId,
+      projectId: session.projectId,
+      promptPreview,
+      attachmentCount,
+      branch: session.branch,
+      createdAt: session.createdAt,
+    });
+  }
+
   const projection = projectFarmManor({
     projects,
     threads,
+    draftThreads,
     environments,
     environmentFilter,
     granularity,
+    sortMode,
     zoomedProjectKey,
     showSnoozed,
     showSettled,
+    searchQuery,
+    projectFilterKey,
+    statusFilter,
     delegatedUnderParent,
     unsentDraftKeys,
     localLastVisitedAtByThreadId,
@@ -262,7 +451,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     buildingSignals: buildingTelemetry.signals,
   });
 
-  const transitionScopeKey = `${environmentFilter}|${granularity}|${zoomedProjectKey ?? ""}|${showSnoozed ? 1 : 0}|${showSettled ? 1 : 0}`;
+  const transitionScopeKey = `${environmentFilter}|${granularity}|${sortMode}|${zoomedProjectKey ?? ""}|${showSnoozed ? 1 : 0}|${showSettled ? 1 : 0}`;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- diffs consecutive projections into short-lived canvas transition VFX bursts without mutating refs during render
   useEffect(() => {
@@ -300,6 +489,22 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     return () => window.clearTimeout(timer);
   }, [transitions]);
 
+  // Auto-collapse the desktop sidebar on short landscape phones (e.g. 844x390) so the manor fills the viewport.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs desktop sidebar open state with compact landscape phone viewport once per breakpoint entry
+  useEffect(() => {
+    if (background) return;
+    if (isShortLandscape && !sidebar.isMobile) {
+      if (!didAutoCollapseShortLandscapeRef.current) {
+        didAutoCollapseShortLandscapeRef.current = true;
+        if (sidebar.open) {
+          sidebar.setOpen(false);
+        }
+      }
+    } else {
+      didAutoCollapseShortLandscapeRef.current = false;
+    }
+  }, [background, isShortLandscape, sidebar]);
+
   const projectWorkspaceRootByKey = new Map<string, string>();
   for (const project of projects) {
     projectWorkspaceRootByKey.set(
@@ -319,20 +524,23 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
   const orderedThreadPlotKeys = projection.plots
     .filter((plot): plot is FarmThreadPlot => plot.kind === "thread")
     .map((plot) => plot.key);
+  const occupiedPlots = projection.plots.filter(
+    (plot): plot is Exclude<FarmPlotItem, { readonly kind: "empty" }> => plot.kind !== "empty",
+  );
 
   const selectedPlot =
     selectedPlotKey !== null
-      ? (projection.plots.find(
-          (plot): plot is Exclude<FarmPlotItem, { readonly kind: "empty" }> =>
-            plot.key === selectedPlotKey && plot.kind !== "empty",
-        ) ?? null)
+      ? (occupiedPlots.find((plot) => plot.key === selectedPlotKey) ?? null)
       : null;
 
-  if (selectedPlotKey !== null && selectedPlot === null) {
-    setSelectedPlotKey(null);
-  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears stale selection when the selected plot leaves the active filter/projection
+  useEffect(() => {
+    if (selectedPlotKey !== null && selectedPlot === null) {
+      setSelectedPlotKey(null);
+    }
+  }, [selectedPlot, selectedPlotKey, setSelectedPlotKey]);
 
-  const occupiedPlotCount = projection.plots.filter((plot) => plot.kind !== "empty").length;
+  const occupiedPlotCount = occupiedPlots.length;
   const showMinimap = minimapPreference !== null ? minimapPreference : occupiedPlotCount >= 12;
 
   const activeWorkCount =
@@ -340,6 +548,15 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     projection.telemetry.preparingCount +
     projection.telemetry.waitingCount;
   const urgentCount = projection.attentionPlotKeys.length;
+  const hasActiveFilter =
+    searchQuery.trim().length > 0 || statusFilter !== "all" || projectFilterKey !== null;
+  const desktopSidebarVisible = !sidebar.isMobile && sidebar.open;
+  const showTopUndoBar =
+    !background && !isMobilePortrait && !desktopSidebarVisible && undoNotice !== null;
+  const extraHudRows =
+    (selectedBatchThreads.length > 0 ? 1 : 0) + (filterBarOpen ? 1 : 0) + (showTopUndoBar ? 1 : 0);
+  const drawerRowClass =
+    extraHudRows >= 2 ? "farm-drawer-row3" : extraHudRows === 1 ? "farm-drawer-row2" : "";
 
   const buildingLabels: Record<FarmBuildingId, string> = {
     watermill: gt`Workflows`,
@@ -348,32 +565,120 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     "tool-shed": gt`Settings`,
   };
 
-  const handleJumpToNextAttention = () => {
-    const keys = projection.attentionPlotKeys;
+  const jumpToKeyList = (
+    keys: ReadonlyArray<string>,
+    cursorRef: React.MutableRefObject<number>,
+  ) => {
     if (keys.length === 0) return;
     const currentIndex = selectedPlotKey !== null ? keys.indexOf(selectedPlotKey) : -1;
     const nextIndex =
-      currentIndex >= 0
-        ? (currentIndex + 1) % keys.length
-        : (attentionCursorRef.current + 1) % keys.length;
-    attentionCursorRef.current = nextIndex;
+      currentIndex >= 0 ? (currentIndex + 1) % keys.length : (cursorRef.current + 1) % keys.length;
+    cursorRef.current = nextIndex;
     const targetKey = keys[nextIndex];
     const plot = projection.plots.find((item) => item.key === targetKey);
     if (!plot) return;
+    setRenameRequest(null);
     setActiveBuildingId(null);
     setSelectedPlotKey(plot.key);
     cameraHandleRef.current?.panToLogical(plot.anchor.u, plot.anchor.v, 1.85);
   };
 
+  const handleJumpToNextAttention = () =>
+    jumpToKeyList(projection.attentionPlotKeys, attentionCursorRef);
+  const handleJumpToNextWorking = () => jumpToKeyList(projection.workingPlotKeys, workingCursorRef);
+  const handleJumpToNextReady = () => jumpToKeyList(projection.readyPlotKeys, readyCursorRef);
+
   const handleFocusPlotKey = (plotKey: string) => {
-    const plot = projection.plots.find((item) => item.key === plotKey && item.kind !== "empty");
+    const plot = occupiedPlots.find((item) => item.key === plotKey);
     if (!plot) return;
+    setRenameRequest(null);
     setActiveBuildingId(null);
     setSelectedPlotKey(plot.key);
     cameraHandleRef.current?.panToLogical(plot.anchor.u, plot.anchor.v, 1.85);
+  };
+
+  const openThreadRef = (ref: ScopedThreadRef) => {
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(ref),
+    });
+  };
+
+  const openDraftById = (draftId: string) => {
+    void navigate({
+      to: "/draft/$draftId",
+      params: { draftId: DraftId.make(draftId) },
+    });
+  };
+
+  const handleDiscardDraftById = (draftId: string) => {
+    discardComposerDraft(DraftId.make(draftId));
+    if (selectedPlotKey === `draft:${draftId}`) {
+      setSelectedPlotKey(null);
+    }
+  };
+
+  const handlePlantNew = () => {
+    setRenameRequest(null);
+    setSelectedPlotKey(null);
+    setActiveBuildingId(null);
+    if (projection.zoomedProject) {
+      void handleNewThread(
+        scopeProjectRef(projection.zoomedProject.environmentId, projection.zoomedProject.id),
+      );
+      return;
+    }
+    if (projects.length === 0) {
+      openCommandPalette({ open: "add-project" });
+      return;
+    }
+    openCommandPalette({ open: "new-thread-in" });
+  };
+
+  const handleActivatePlot = (plot: FarmPlotItem) => {
+    setRenameRequest(null);
+    if (plot.kind === "empty") {
+      handlePlantNew();
+      return;
+    }
+    if (plot.kind === "thread") {
+      openThreadRef(scopeThreadRef(plot.environmentId, plot.threadId));
+      return;
+    }
+    if (plot.kind === "draft") {
+      openDraftById(plot.draftId);
+      return;
+    }
+    setZoomedProjectKey(plot.key);
+    setSelectedPlotKey(null);
+    cameraHandleRef.current?.fitAll();
   };
 
   const handleJumpToNextAttentionStable = useStableCallback(handleJumpToNextAttention);
+  const handleActivatePlotStable = useStableCallback(handleActivatePlot);
+  const stepSelectedPlotStable = useStableCallback((delta: number) => {
+    const steppablePlots =
+      projection.matchedPlotKeys !== null
+        ? occupiedPlots.filter((plot) => projection.matchedPlotKeys!.has(plot.key))
+        : occupiedPlots;
+    if (steppablePlots.length === 0) return;
+    const currentIdx =
+      selectedPlotKey !== null
+        ? steppablePlots.findIndex((item) => item.key === selectedPlotKey)
+        : -1;
+    const nextIdx =
+      currentIdx < 0
+        ? delta >= 0
+          ? 0
+          : steppablePlots.length - 1
+        : (currentIdx + delta + steppablePlots.length) % steppablePlots.length;
+    const nextPlot = steppablePlots[nextIdx];
+    if (!nextPlot) return;
+    setRenameRequest(null);
+    setActiveBuildingId(null);
+    setSelectedPlotKey(nextPlot.key);
+    cameraHandleRef.current?.panToLogical(nextPlot.anchor.u, nextPlot.anchor.v);
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- adopts Manor theme before first paint on clean sessions and marks /farm plaque typography active
   useLayoutEffect(() => {
@@ -399,23 +704,21 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     }
   }, [background, isMobilePortrait]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Escape, F (fit), and N (next attention) keyboard shortcuts while manor page is foreground
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Escape, F, N, /, Arrow keys, and Enter while manor page is foreground
   useEffect(() => {
     if (background || isMobilePortrait) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
       ) {
         return;
       }
-      if (
-        isCommandPaletteOpen() ||
-        document.querySelector(
-          '[role="alertdialog"], [role="dialog"], [role="menu"], [data-context-menu="true"]',
-        ) !== null
-      ) {
+      if (isCommandPaletteOpen() || hasVisibleOverlay()) {
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -425,7 +728,11 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         } else if (activeBuildingId !== null) {
           setActiveBuildingId(null);
         } else if (selectedPlotKey !== null) {
+          setRenameRequest(null);
           setSelectedPlotKey(null);
+        } else if (filterBarOpen) {
+          clearFilters();
+          setFilterBarOpen(false);
         } else if (zoomedProjectKey !== null) {
           setZoomedProjectKey(null);
           cameraHandleRef.current?.fitAll();
@@ -434,6 +741,25 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         cameraHandleRef.current?.fitAll();
       } else if (event.key === "n" || event.key === "N") {
         handleJumpToNextAttentionStable();
+      } else if (event.key === "/") {
+        event.preventDefault();
+        setFilterBarOpen(true);
+        window.requestAnimationFrame(() => filterInputRef.current?.focus());
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        stepSelectedPlotStable(1);
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        stepSelectedPlotStable(-1);
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        stepSelectedPlotStable(4);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        stepSelectedPlotStable(-4);
+      } else if (event.key === "Enter" && selectedPlot !== null) {
+        event.preventDefault();
+        handleActivatePlotStable(selectedPlot);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -441,34 +767,21 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
   }, [
     activeBuildingId,
     background,
+    clearFilters,
     clearThreadSelection,
+    filterBarOpen,
+    handleActivatePlotStable,
     handleJumpToNextAttentionStable,
     isMobilePortrait,
+    selectedPlot,
     selectedPlotKey,
     selectedThreadKeys.size,
+    setFilterBarOpen,
+    setSelectedPlotKey,
+    setZoomedProjectKey,
+    stepSelectedPlotStable,
     zoomedProjectKey,
   ]);
-
-  const openThreadRef = (ref: ScopedThreadRef) => {
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(ref),
-    });
-  };
-
-  const handlePlantNew = () => {
-    if (projection.zoomedProject) {
-      void handleNewThread(
-        scopeProjectRef(projection.zoomedProject.environmentId, projection.zoomedProject.id),
-      );
-      return;
-    }
-    if (projects.length === 0) {
-      openCommandPalette({ open: "add-project" });
-      return;
-    }
-    openCommandPalette({ open: "new-thread-in" });
-  };
 
   const handleSelectPlot = (
     plot: FarmPlotItem | null,
@@ -478,6 +791,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
       readonly shiftKey: boolean;
     },
   ) => {
+    setRenameRequest(null);
     const isToggle = Boolean(modifiers?.metaKey || modifiers?.ctrlKey);
     const isRange = Boolean(modifiers?.shiftKey);
     if (!plot || plot.kind === "empty") {
@@ -510,31 +824,101 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
     setSelectedPlotKey(plot.key);
   };
 
-  const handleActivatePlot = (plot: FarmPlotItem) => {
-    if (plot.kind === "empty") {
-      handlePlantNew();
-      return;
-    }
-    if (plot.kind === "thread") {
-      openThreadRef(scopeThreadRef(plot.environmentId, plot.threadId));
-      return;
-    }
-    setZoomedProjectKey(plot.key);
-    setSelectedPlotKey(null);
-    cameraHandleRef.current?.fitAll();
+  const openProjectSettings = (plot: FarmProjectPlot) => {
+    const logicalProjectKeyByPhysicalKey = buildPhysicalToLogicalProjectKeyMap({
+      projects,
+      settings: projectGroupingSettings,
+      primaryEnvironmentId,
+    });
+    const projectKey =
+      logicalProjectKeyByPhysicalKey.get(derivePhysicalProjectKey(plot.project)) ??
+      deriveLogicalProjectKeyFromSettings(plot.project, projectGroupingSettings);
+    void navigate({
+      to: "/projects/$projectKey",
+      params: { projectKey },
+    });
   };
 
   const handleContextMenuPlot = (plot: FarmPlotItem, position: { x: number; y: number }) => {
-    if (plot.kind !== "thread") return;
-    const workspaceRoot =
-      projectWorkspaceRootByKey.get(
-        scopedProjectKey({ environmentId: plot.environmentId, projectId: plot.projectId }),
-      ) ?? null;
-    setContextMenuRequest({
-      threadRef: scopeThreadRef(plot.environmentId, plot.threadId),
-      projectCwd: plot.worktreePath ?? workspaceRoot,
-      position,
-    });
+    if (plot.kind === "thread") {
+      const workspaceRoot =
+        projectWorkspaceRootByKey.get(
+          scopedProjectKey({ environmentId: plot.environmentId, projectId: plot.projectId }),
+        ) ?? null;
+      setContextMenuRequest({
+        threadRef: scopeThreadRef(plot.environmentId, plot.threadId),
+        projectCwd: plot.worktreePath ?? workspaceRoot,
+        position,
+      });
+      return;
+    }
+    if (plot.kind === "project") {
+      const api = readLocalApi();
+      if (!api) return;
+      const pinGroup = {
+        memberProjects: [
+          {
+            environmentId: plot.environmentId,
+            id: plot.projectId,
+            environmentLabel: plot.environmentLabel,
+          },
+        ],
+        pinned: plot.isPinned,
+      };
+      const canPin = canPinProjectGroup(pinGroup);
+      void api.contextMenu
+        .show(
+          [
+            { id: "inspect", label: gt`Inspect plot` },
+            { id: "new-thread", label: gt`New thread` },
+            { id: "copy-path", label: gt`Copy path` },
+            ...(canPin
+              ? [{ id: "toggle-pin", label: plot.isPinned ? gt`Unpin project` : gt`Pin project` }]
+              : []),
+            { id: "settings", label: gt`Project settings` },
+          ],
+          position,
+        )
+        .then((choice) => {
+          if (choice === "inspect") {
+            setZoomedProjectKey(plot.key);
+            setSelectedPlotKey(null);
+            cameraHandleRef.current?.fitAll();
+          } else if (choice === "new-thread") {
+            void handleNewThread(scopeProjectRef(plot.environmentId, plot.projectId));
+          } else if (choice === "copy-path") {
+            void writeTextToClipboard(plot.workspaceRoot).then((ok) => {
+              if (ok) {
+                toastManager.add({ type: "success", title: gt`Copied path` });
+              }
+            });
+          } else if (choice === "toggle-pin" && canPin) {
+            toggleProjectGroupPin(pinGroup);
+          } else if (choice === "settings") {
+            openProjectSettings(plot);
+          }
+        });
+      return;
+    }
+    if (plot.kind === "draft") {
+      const api = readLocalApi();
+      if (!api) return;
+      void api.contextMenu
+        .show(
+          [
+            { id: "open-draft", label: gt`Continue draft` },
+            { id: "discard-draft", label: gt`Discard draft`, destructive: true },
+          ],
+          position,
+        )
+        .then((choice) => {
+          if (choice === "open-draft") {
+            openDraftById(plot.draftId);
+          } else if (choice === "discard-draft") {
+            handleDiscardDraftById(plot.draftId);
+          }
+        });
+    }
   };
 
   const handleStartRenameFromContextMenu = (threadRef: ScopedThreadRef) => {
@@ -545,6 +929,8 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
   };
 
   const handleSelectBuilding = (buildingId: FarmBuildingId) => {
+    setRenameRequest(null);
+    clearThreadSelection();
     setSelectedPlotKey(null);
     setActiveBuildingId((current) => (current === buildingId ? null : buildingId));
   };
@@ -571,12 +957,23 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         chimneyTone={buildingTelemetry.signals.toolShed.chimneyTone}
         selectedPlotKey={background ? null : (selectedPlot?.key ?? null)}
         activeBuildingId={background ? null : activeBuildingId}
-        {...(background ? {} : { multiSelectedKeys: selectedThreadKeys, transitions })}
+        {...(background
+          ? {}
+          : {
+              multiSelectedKeys: selectedThreadKeys,
+              matchedPlotKeys: projection.matchedPlotKeys,
+              transitions,
+            })}
         selectedPreparingStages={selectedPreparingStages}
         hoveredBuildingId={background ? null : hoveredBuildingId}
         buildingLabels={buildingLabels}
         emptyPlotLabel={gt`New task`}
         broadcastMode={broadcastMode}
+        isDarkMode={isDarkMode}
+        showLabels={showLabels}
+        touchSelectMode={touchSelectMode}
+        topSignboardFloorY={66 + extraHudRows * 42}
+        initialCamera={savedCamera}
         paused={background || isMobilePortrait}
         nowIso={nowIso}
         cameraHandleRef={cameraHandleRef}
@@ -586,6 +983,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         onSelectBuilding={handleSelectBuilding}
         onHoverBuilding={setHoveredBuildingId}
         onCameraChange={setCameraSnapshot}
+        onCameraStateChange={setSavedCamera}
       />
 
       {/* Landscape-only guard on narrow portrait phones */}
@@ -620,10 +1018,10 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
         </div>
       ) : null}
 
-      {/* Top sculpted stone-and-parchment Manor HUD plaques + Row-2 batch toolbar */}
+      {/* Top sculpted stone-and-parchment Manor HUD plaques + Row-2 filter/batch/undo strips */}
       <header
         className={cn(
-          "pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-2",
+          "pointer-events-none select-none absolute inset-x-3 top-3 z-30 flex flex-col gap-2",
           COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
         )}
       >
@@ -686,21 +1084,28 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
                 >
                   <T>All</T>
                 </Button>
-                {environments.map((env) => (
-                  <Button
-                    key={env.environmentId}
-                    size="xs"
-                    variant={environmentFilter === env.environmentId ? "secondary" : "ghost"}
-                    aria-pressed={environmentFilter === env.environmentId}
-                    onClick={() => setEnvironmentFilter(env.environmentId)}
-                  >
-                    <ConnectionStatusDot
-                      dotClassName={connectionPhaseDotClassName(env.connection.phase)}
-                      pingClassName={connectionPhasePingClassName(env.connection.phase)}
-                    />
-                    <span className="max-w-24 truncate">{env.label}</span>
-                  </Button>
-                ))}
+                {environments.map((env, envIndex) => {
+                  const displayEnvLabel = broadcastMode
+                    ? !env.relayManaged && envIndex === 0
+                      ? gt`Local`
+                      : gt`Host ${{ n: envIndex + 1 }}`
+                    : env.label;
+                  return (
+                    <Button
+                      key={env.environmentId}
+                      size="xs"
+                      variant={environmentFilter === env.environmentId ? "secondary" : "ghost"}
+                      aria-pressed={environmentFilter === env.environmentId}
+                      onClick={() => setEnvironmentFilter(env.environmentId)}
+                    >
+                      <ConnectionStatusDot
+                        dotClassName={connectionPhaseDotClassName(env.connection.phase)}
+                        pingClassName={connectionPhasePingClassName(env.connection.phase)}
+                      />
+                      <span className="max-w-24 truncate">{displayEnvLabel}</span>
+                    </Button>
+                  );
+                })}
               </div>
             ) : null}
           </div>
@@ -722,15 +1127,35 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
             ) : null}
 
             {activeWorkCount > 0 ? (
-              <Badge size="default" variant="info">
-                {activeWorkCount} <T>working</T>
-              </Badge>
+              <SharedTooltipTrigger
+                render={
+                  <Badge
+                    size="control"
+                    variant="info"
+                    render={<button type="button" onClick={handleJumpToNextWorking} />}
+                  >
+                    {activeWorkCount} <T>working</T>
+                  </Badge>
+                }
+                label={gt`Jump to next active plot`}
+                side="bottom"
+              />
             ) : null}
 
             {projection.telemetry.ripeUnseenCount > 0 ? (
-              <Badge size="default" variant="success">
-                {projection.telemetry.ripeUnseenCount} <T>ready</T>
-              </Badge>
+              <SharedTooltipTrigger
+                render={
+                  <Badge
+                    size="control"
+                    variant="success"
+                    render={<button type="button" onClick={handleJumpToNextReady} />}
+                  >
+                    {projection.telemetry.ripeUnseenCount} <T>ready</T>
+                  </Badge>
+                }
+                label={gt`Jump to next ready plot`}
+                side="bottom"
+              />
             ) : null}
 
             <SharedTooltipTrigger
@@ -771,6 +1196,44 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
               render={
                 <Button
                   size="icon-xs"
+                  variant={filterBarOpen || hasActiveFilter ? "secondary" : "ghost"}
+                  aria-label={gt`Filter and sort manor`}
+                  aria-pressed={filterBarOpen}
+                  onClick={() => {
+                    const next = !filterBarOpen;
+                    setFilterBarOpen(next);
+                    if (next) {
+                      window.requestAnimationFrame(() => filterInputRef.current?.focus());
+                    }
+                  }}
+                >
+                  <SlidersHorizontalIcon />
+                </Button>
+              }
+              label={gt`Filter & sort manor (/)`}
+              side="bottom"
+            />
+
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant={showLabels ? "secondary" : "ghost"}
+                  aria-label={showLabels ? gt`Hide plot labels` : gt`Show plot labels`}
+                  aria-pressed={showLabels}
+                  onClick={() => setShowLabels((prev) => !prev)}
+                >
+                  <TagIcon />
+                </Button>
+              }
+              label={showLabels ? gt`Hide plot labels` : gt`Show plot labels`}
+              side="bottom"
+            />
+
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-xs"
                   variant="ghost"
                   aria-label={gt`Search threads and commands`}
                   onClick={() => openCommandPalette()}
@@ -778,7 +1241,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
                   <SearchIcon />
                 </Button>
               }
-              label={gt`Search`}
+              label={gt`Command palette`}
               side="bottom"
             />
 
@@ -806,28 +1269,156 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
           </div>
         </div>
 
+        {/* Row-2 In-Manor Filter, Status, Project & Sort bar */}
+        {!background && !isMobilePortrait && filterBarOpen ? (
+          <div
+            data-farm-filter-bar=""
+            className="pointer-events-auto farm-plaque flex flex-wrap items-center gap-1.5 rounded-md px-2 py-1 text-xs"
+          >
+            <div className="relative flex items-center">
+              <SearchIcon className="pointer-events-none absolute left-2 size-3 text-muted-foreground" />
+              <input
+                ref={filterInputRef}
+                type="text"
+                value={searchQuery}
+                aria-label={gt`Filter manor plots`}
+                placeholder={gt`Filter plots…`}
+                className="h-6 w-36 rounded-sm border border-input bg-background/80 pr-6 pl-6 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring sm:w-44"
+                onChange={(event) => setSearchQuery(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (searchQuery.length > 0) {
+                      setSearchQuery("");
+                    } else {
+                      event.currentTarget.blur();
+                      setFilterBarOpen(false);
+                    }
+                  }
+                }}
+              />
+              {searchQuery.length > 0 ? (
+                <button
+                  type="button"
+                  aria-label={gt`Clear filter text`}
+                  className="absolute right-1 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                  onClick={() => setSearchQuery("")}
+                >
+                  <XIcon className="size-3" />
+                </button>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-0.5 border-l border-border/60 pl-1.5">
+              {(
+                [
+                  ["all", gt`All`],
+                  ["needs_you", gt`Needs you`],
+                  ["working", gt`Working`],
+                  ["ready", gt`Ready`],
+                  ["pinned", gt`Pinned`],
+                  ["draft", gt`Draft`],
+                ] as ReadonlyArray<readonly [FarmStatusFilter, string]>
+              ).map(([statusKey, label]) => (
+                <Button
+                  key={statusKey}
+                  size="xs"
+                  variant={statusFilter === statusKey ? "secondary" : "ghost"}
+                  aria-pressed={statusFilter === statusKey}
+                  onClick={() => setStatusFilter(statusKey)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+
+            {projects.length > 1 && !projection.zoomedProject ? (
+              <div className="flex items-center border-l border-border/60 pl-1.5">
+                <select
+                  aria-label={gt`Filter by project`}
+                  value={projectFilterKey ?? ""}
+                  className="h-6 max-w-36 rounded-sm border border-input bg-background/80 px-1.5 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                  onChange={(event) => setProjectFilterKey(event.currentTarget.value || null)}
+                >
+                  <option value="">{gt`All projects`}</option>
+                  {projects.map((project) => {
+                    const pKey = scopedProjectKey({
+                      environmentId: project.environmentId,
+                      projectId: project.id,
+                    });
+                    return (
+                      <option key={pKey} value={pKey}>
+                        {project.title}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            ) : null}
+
+            <div className="flex items-center gap-0.5 border-l border-border/60 pl-1.5">
+              {(
+                [
+                  ["urgency", gt`Urgency`],
+                  ["project", gt`By project`],
+                  ["recent", gt`Recent`],
+                ] as ReadonlyArray<readonly [FarmSortMode, string]>
+              ).map(([mode, label]) => (
+                <Button
+                  key={mode}
+                  size="xs"
+                  variant={sortMode === mode ? "secondary" : "ghost"}
+                  aria-pressed={sortMode === mode}
+                  onClick={() => setSortMode(mode)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+
+            {hasActiveFilter ? (
+              <Button size="xs" variant="ghost" onClick={clearFilters}>
+                <XIcon />
+                <span>
+                  <T>Reset</T>
+                </span>
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+
         {!background && !isMobilePortrait ? (
           <FarmBatchActionBar
             selectedThreads={selectedBatchThreads}
             nowIso={nowIso}
-            onClear={clearThreadSelection}
+            onClear={() => {
+              clearThreadSelection();
+              if (touchSelectMode) {
+                setSelectedPlotKey(null);
+              }
+            }}
           />
+        ) : null}
+
+        {/* Docked Undo plaque only when desktop sidebar footer is hidden, avoiding overlap & duplication */}
+        {showTopUndoBar ? (
+          <div className="flex justify-center">
+            <FarmUndoBar isCoarsePointer={isCoarsePointer} />
+          </div>
         ) : null}
       </header>
 
-      {/* Bottom-center 5-second undo plaque aligned clear of camera strip & inspector */}
-      {!background && !isMobilePortrait ? (
-        <FarmUndoBar hasInspector={selectedPlot !== null || activeBuildingId !== null} />
-      ) : null}
-
       {/* Bottom-left stone-framed minimap and compact camera strip (buildings live in-world) */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
+      <div className="pointer-events-none select-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2">
         {showMinimap ? (
           <div className="pointer-events-auto">
             <FarmMinimap
               plots={projection.plots}
               buildings={projection.buildings}
               selectedPlotKey={selectedPlot?.key ?? null}
+              matchedPlotKeys={projection.matchedPlotKeys}
+              isDarkMode={isDarkMode}
               camera={cameraSnapshot}
               onPanTo={(u, v) => cameraHandleRef.current?.panToLogical(u, v)}
             />
@@ -874,6 +1465,22 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
             }
             label={gt`Zoom out`}
           />
+          {isCoarsePointer ? (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant={touchSelectMode ? "secondary" : "ghost"}
+                  aria-label={gt`Toggle multi-select mode`}
+                  aria-pressed={touchSelectMode}
+                  onClick={() => setTouchSelectMode((prev) => !prev)}
+                >
+                  <CheckSquareIcon />
+                </Button>
+              }
+              label={touchSelectMode ? gt`Done selecting` : gt`Select multiple plots`}
+            />
+          ) : null}
           {occupiedPlotCount >= 4 || showMinimap ? (
             <SharedTooltipTrigger
               render={
@@ -897,7 +1504,11 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
       {!background && !isMobilePortrait && activeBuildingId !== null ? (
         <aside
           data-farm-building-popover={activeBuildingId}
-          className="farm-ledger farm-drawer absolute right-3 bottom-3 z-20 flex w-76 max-w-sm flex-col gap-2.5 rounded-lg p-3.5 sm:w-88"
+          className={cn(
+            "farm-ledger farm-drawer absolute right-3 bottom-3 z-20 flex max-w-sm flex-col gap-2.5 rounded-lg p-3.5",
+            isShortLandscape ? "w-72" : "w-76 md:w-88",
+            drawerRowClass,
+          )}
         >
           <FarmBuildingPopover
             key={activeBuildingId}
@@ -924,15 +1535,28 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
           />
         </aside>
       ) : !background && !isMobilePortrait && selectedPlot ? (
-        <aside className="farm-ledger farm-drawer absolute right-3 bottom-3 z-20 flex w-72 max-w-sm flex-col gap-2.5 rounded-lg p-3.5 sm:w-84">
+        <aside
+          className={cn(
+            "farm-ledger farm-drawer absolute right-3 bottom-3 z-20 flex max-w-sm flex-col gap-2.5 rounded-lg p-3.5",
+            isShortLandscape ? "w-72" : "w-72 md:w-84",
+            drawerRowClass,
+          )}
+        >
           <FarmPlotInspector
             plot={selectedPlot}
             nowIso={nowIso}
+            broadcastMode={broadcastMode}
             renameRequestToken={
               renameRequest?.threadKey === selectedPlot.key ? renameRequest.token : null
             }
-            onClose={() => setSelectedPlotKey(null)}
+            onConsumeRenameRequest={() => setRenameRequest(null)}
+            onClose={() => {
+              setRenameRequest(null);
+              setSelectedPlotKey(null);
+            }}
             onOpenThread={openThreadRef}
+            onOpenDraft={openDraftById}
+            onDiscardDraft={handleDiscardDraftById}
             onZoomProject={(projectKey) => {
               setZoomedProjectKey(projectKey);
               setSelectedPlotKey(null);
@@ -943,6 +1567,7 @@ export function FarmManorPage({ background = false }: { readonly background?: bo
                 scopeProjectRef(projectPlot.environmentId, projectPlot.projectId),
               );
             }}
+            onOpenProjectSettings={openProjectSettings}
             onPreparingStagesChange={setSelectedPreparingStages}
           />
         </aside>

@@ -174,6 +174,7 @@ function WatermillPopover({
   environments,
   workflowSnapshotsByEnv,
   scheduledTasksByEnv,
+  broadcastMode,
   onClose,
   onOpenThread,
 }: FarmBuildingPopoverProps) {
@@ -195,7 +196,13 @@ function WatermillPopover({
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const envLabelById = new Map(environments.map((env) => [env.environmentId, env.label]));
+  const formatEnvLabel = (env: EnvironmentPresentation, index: number) => {
+    if (!broadcastMode) return env.label;
+    return !env.relayManaged && index === 0 ? gt`Local machine` : gt`Host ${{ n: index + 1 }}`;
+  };
+  const envLabelById = new Map(
+    environments.map((env, index) => [env.environmentId, formatEnvLabel(env, index)]),
+  );
   const openQuestions: Array<{
     readonly environmentId: EnvironmentId;
     readonly question: WorkflowQuestion;
@@ -540,7 +547,7 @@ function WatermillPopover({
   );
 }
 
-function PierPeerLinksSection() {
+function PierPeerLinksSection({ broadcastMode }: { readonly broadcastMode: boolean }) {
   const gt = useGT();
   const hosts = usePeerLinkHosts();
   const hostIds = hosts.map((host) => host.environmentId);
@@ -555,14 +562,18 @@ function PierPeerLinksSection() {
   hosts.forEach((host, index) => {
     const result = lists[index];
     if (!result || !AsyncResult.isSuccess(result)) return;
-    for (const link of result.value.links) {
+    result.value.links.forEach((link, linkIndex) => {
       items.push({
-        sourceLabel: host.label,
+        sourceLabel: broadcastMode
+          ? index === 0
+            ? gt`Local machine`
+            : gt`Host ${{ n: index + 1 }}`
+          : host.label,
         targetId: link.environmentId,
-        targetLabel: link.label,
+        targetLabel: broadcastMode ? gt`Peer ${{ n: linkIndex + 1 }}` : link.label,
         status: link.status,
       });
-    }
+    });
   });
 
   if (items.length === 0) return null;
@@ -622,7 +633,13 @@ function PierPopover({
   const [busyEnvId, setBusyEnvId] = useState<EnvironmentId | null>(null);
   const [stoppingForward, setStoppingForward] = useState<string | null>(null);
 
-  const envLabelById = new Map(environments.map((env) => [env.environmentId, env.label]));
+  const formatEnvLabel = (env: EnvironmentPresentation, index: number) => {
+    if (!broadcastMode) return env.label;
+    return !env.relayManaged && index === 0 ? gt`Local machine` : gt`Host ${{ n: index + 1 }}`;
+  };
+  const envLabelById = new Map(
+    environments.map((env, index) => [env.environmentId, formatEnvLabel(env, index)]),
+  );
   const handoffThreads = threads.filter(
     (thread) =>
       thread.deletedAt === null &&
@@ -714,10 +731,11 @@ function PierPopover({
         ) : null}
 
         <section className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/45 p-2 text-xs">
-          {environments.map((env) => {
+          {environments.map((env, envIndex) => {
             const isConnected = env.connection.phase === "connected";
             const isDisabled = env.entry.enabled === false;
             const isFiltered = environmentFilter === env.environmentId;
+            const displayLabel = formatEnvLabel(env, envIndex);
             return (
               <div
                 key={env.environmentId}
@@ -729,7 +747,7 @@ function PierPopover({
                     pingClassName={connectionPhasePingClassName(env.connection.phase)}
                   />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-foreground">{env.label}</p>
+                    <p className="truncate font-medium text-foreground">{displayLabel}</p>
                     <p className="truncate text-2xs text-muted-foreground">
                       {env.relayManaged
                         ? gt`T3 Connect`
@@ -749,7 +767,7 @@ function PierPopover({
                           aria-label={
                             isFiltered
                               ? gt`Show all environments`
-                              : gt`Filter manor to ${{ label: env.label }}`
+                              : gt`Filter manor to ${{ label: displayLabel }}`
                           }
                           onClick={() =>
                             onSetEnvironmentFilter(isFiltered ? "all" : env.environmentId)
@@ -778,7 +796,7 @@ function PierPopover({
           })}
         </section>
 
-        <PierPeerLinksSection />
+        <PierPeerLinksSection broadcastMode={broadcastMode} />
 
         {portForwards.length > 0 ? (
           <section className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/45 p-2 text-xs">
@@ -1272,6 +1290,7 @@ function ToolShedPopover({
   mcpFailures,
   desktopUpdate,
   providerUpdateCandidates,
+  broadcastMode,
   nowIso,
   onClose,
   onFocusPlotKey,
@@ -1289,11 +1308,20 @@ function ToolShedPopover({
   const nowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : 0;
   const connectedEnvs = environments.filter((env) => env.connection.phase === "connected");
 
-  const strainedHosts = connectedEnvs.flatMap((env) => {
+  const displayHostLabel = (env: EnvironmentPresentation, index: number) =>
+    broadcastMode
+      ? !env.relayManaged && index === 0
+        ? gt`Local machine`
+        : gt`Host ${{ n: index + 1 }}`
+      : env.label;
+
+  const strainedHosts = connectedEnvs.flatMap((env, index) => {
     const pressure = hostPressureByEnv.get(env.environmentId);
     if (!pressure) return [];
     const kinds = shownHostPressureKinds([], { environmentId: env.environmentId, pressure }, nowMs);
-    return kinds.length > 0 ? [{ env, pressure, kinds }] : [];
+    return kinds.length > 0
+      ? [{ env, displayLabel: displayHostLabel(env, index), pressure, kinds }]
+      : [];
   });
 
   const providerCards: Array<{
@@ -1302,7 +1330,8 @@ function ToolShedPopover({
     readonly envLabel: string;
     readonly provider: ServerProvider;
   }> = [];
-  for (const env of connectedEnvs) {
+  for (let index = 0; index < connectedEnvs.length; index += 1) {
+    const env = connectedEnvs[index]!;
     for (const provider of providersByEnv.get(env.environmentId) ?? []) {
       if (!provider.enabled) continue;
       const hasWindows = (provider.usageLimits?.windows.length ?? 0) > 0;
@@ -1311,7 +1340,7 @@ function ToolShedPopover({
       providerCards.push({
         key: `${env.environmentId}:${provider.instanceId}`,
         environmentId: env.environmentId,
-        envLabel: env.label,
+        envLabel: displayHostLabel(env, index),
         provider,
       });
     }
@@ -1396,7 +1425,7 @@ function ToolShedPopover({
       </div>
 
       <div className="flex max-h-96 flex-col gap-2 overflow-y-auto">
-        {strainedHosts.map(({ env, pressure, kinds }) => {
+        {strainedHosts.map(({ env, displayLabel, pressure, kinds }) => {
           const rankedBy = hostPressureRanking(pressure);
           const isSevere = ts.chimneyTone === "severe";
           return (
@@ -1411,7 +1440,7 @@ function ToolShedPopover({
             >
               <div className="flex items-center gap-1.5 font-medium text-foreground">
                 <TriangleAlertIcon className="size-3.5 shrink-0 text-warning" />
-                <span className="truncate">{m(hostPressureTitle(kinds[0]!, env.label))}</span>
+                <span className="truncate">{m(hostPressureTitle(kinds[0]!, displayLabel))}</span>
               </div>
               <p className="text-2xs text-muted-foreground">
                 {m(hostPressureExplanation(kinds[0]!, pressure, formatBytes))}
@@ -1440,19 +1469,42 @@ function ToolShedPopover({
               const credits = provider.usageLimits?.resetCredits;
               const canRedeem =
                 manageableEnvs.has(environmentId) && (credits?.availableCount ?? 0) > 0;
+              const isAlert = provider.status === "error" || provider.status === "warning";
               return (
                 <div key={key} className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate font-medium text-foreground">
-                      {name}
-                      {connectedEnvs.length > 1 ? ` · ${envLabel}` : ""}
-                    </span>
-                    {provider.status !== "ready" ? (
-                      <Badge size="sm" variant={provider.status === "error" ? "error" : "warning"}>
-                        {provider.status === "error" ? gt`Error` : gt`Warning`}
-                      </Badge>
-                    ) : null}
-                  </div>
+                  {isAlert ? (
+                    <button
+                      type="button"
+                      className="flex items-center justify-between gap-2 rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/60"
+                      onClick={() => void navigate({ to: "/settings/providers" })}
+                    >
+                      <span className="min-w-0 truncate font-medium text-foreground">
+                        {name}
+                        {connectedEnvs.length > 1 ? ` · ${envLabel}` : ""}
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1">
+                        <Badge
+                          size="sm"
+                          variant={provider.status === "error" ? "error" : "warning"}
+                        >
+                          {provider.status === "error" ? gt`Error` : gt`Warning`}
+                        </Badge>
+                        <ArrowRightIcon className="size-3 text-muted-foreground" />
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 truncate font-medium text-foreground">
+                        {name}
+                        {connectedEnvs.length > 1 ? ` · ${envLabel}` : ""}
+                      </span>
+                    </div>
+                  )}
+                  {isAlert && provider.message ? (
+                    <p className="line-clamp-2 px-1 text-2xs text-muted-foreground">
+                      {provider.message}
+                    </p>
+                  ) : null}
                   {(provider.usageLimits?.windows ?? []).slice(0, 2).map((window) => {
                     const leftPct = Math.max(
                       0,
@@ -1518,11 +1570,22 @@ function ToolShedPopover({
                 <T>Inspect</T>
               </Button>
             </div>
-            {mcpFailures.slice(0, 3).map((entry) => (
-              <p key={entry.environmentId} className="truncate text-2xs text-muted-foreground">
-                {entry.label}: {entry.failures.map((item) => item.name).join(", ")}
-              </p>
-            ))}
+            {mcpFailures.slice(0, 3).map((entry, idx) => {
+              const matchedIndex = connectedEnvs.findIndex(
+                (env) => env.environmentId === entry.environmentId,
+              );
+              const label =
+                matchedIndex >= 0
+                  ? displayHostLabel(connectedEnvs[matchedIndex]!, matchedIndex)
+                  : broadcastMode
+                    ? gt`Host ${{ n: idx + 1 }}`
+                    : entry.label;
+              return (
+                <p key={entry.environmentId} className="truncate text-2xs text-muted-foreground">
+                  {label}: {entry.failures.map((item) => item.name).join(", ")}
+                </p>
+              );
+            })}
           </section>
         ) : null}
 
