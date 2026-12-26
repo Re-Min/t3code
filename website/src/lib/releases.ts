@@ -67,49 +67,49 @@ export function findReleaseAssetUrl(
   return hit ? hit.browser_download_url : release.html_url || fallback;
 }
 
-const CACHE_KEY = "soutii-latest-release-v2";
+const CACHE_KEY = "soutii-latest-release-v3";
 
 // Static release fallback guarantees direct installer links even when a visitor's shared IP/VPN
 // hits GitHub's 60 req/hr unauthenticated REST API rate limit (e.g. during launch spikes).
 export const FALLBACK_RELEASE: ReleaseInfo = {
-  tag_name: "v0.1.17-beta.1",
-  html_url: `${REPO_URL}/releases/tag/v0.1.17-beta.1`,
-  published_at: "2026-12-26T17:11:09Z",
+  tag_name: "v0.1.17-beta.2",
+  html_url: `${REPO_URL}/releases/tag/v0.1.17-beta.2`,
+  published_at: "2026-12-26T18:39:47Z",
   assets: [
     {
-      name: "Soutii-0.1.17-beta.1-arm64.dmg",
-      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-arm64.dmg`,
-      size: 246939228,
+      name: "Soutii-0.1.17-beta.2-arm64.dmg",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.2/Soutii-0.1.17-beta.2-arm64.dmg`,
+      size: 246954786,
     },
     {
-      name: "Soutii-0.1.17-beta.1-x64.dmg",
-      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-x64.dmg`,
-      size: 239889677,
+      name: "Soutii-0.1.17-beta.2-x64.dmg",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.2/Soutii-0.1.17-beta.2-x64.dmg`,
+      size: 239893199,
     },
     {
-      name: "Soutii-0.1.17-beta.1-x64.exe",
-      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-x64.exe`,
-      size: 243060736,
+      name: "Soutii-0.1.17-beta.2-x64.exe",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.2/Soutii-0.1.17-beta.2-x64.exe`,
+      size: 243071232,
     },
     {
       name: "Soutii-x86_64.AppImage",
-      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-x86_64.AppImage`,
-      size: 267128313,
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.2/Soutii-x86_64.AppImage`,
+      size: 267156533,
     },
     {
-      name: "Soutii-0.1.17-beta.1-amd64.deb",
-      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-amd64.deb`,
-      size: 226493040,
+      name: "Soutii-0.1.17-beta.2-amd64.deb",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.2/Soutii-0.1.17-beta.2-amd64.deb`,
+      size: 226496828,
     },
     {
-      name: "Soutii-0.1.17-beta.1-android.apk",
-      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-android.apk`,
-      size: 85020000,
+      name: "Soutii-0.1.17-beta.2-android.apk",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.2/Soutii-0.1.17-beta.2-android.apk`,
+      size: 85012480,
     },
     {
-      name: "Soutii-0.1.17-beta.1-ios-unsigned.ipa",
-      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.1/Soutii-0.1.17-beta.1-ios-unsigned.ipa`,
-      size: 82167017,
+      name: "Soutii-0.1.17-beta.2-ios-unsigned.ipa",
+      browser_download_url: `${REPO_URL}/releases/download/v0.1.17-beta.2/Soutii-0.1.17-beta.2-ios-unsigned.ipa`,
+      size: 82169165,
     },
   ],
 };
